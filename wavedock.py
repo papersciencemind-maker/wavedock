@@ -35,7 +35,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkX11, GLib, Gio, GdkPixbuf, Wnck, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
-__version__ = '1.0.0'
+__version__ = '1.1.0'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -56,6 +56,8 @@ DEFAULTS = {
     'zoom': 1.7,             # magnification of the icon under the cursor
     'zoom_range': 2.6,       # wave half-width, in icons
     'show_labels': True,
+    'previews': True,        # window thumbnails when resting on an icon
+    'preview_delay': 500,    # ms of resting before the preview opens
     'bottom_margin': 6,
     'pinned': None,          # list of desktop ids; None = first run (import)
 }
@@ -290,7 +292,10 @@ class DockItem:
         self.key = key
         self.info = info
         self.pinned = False
-        self.windows = []           # task windows on the CURRENT workspace, in open order
+        # X ids of task windows on the CURRENT workspace, in open order. We deliberately keep
+        # ids, never Wnck.Window objects: libwnck frees a window as soon as it closes, and a
+        # Python reference that outlives it makes GLib crash when it is finally released.
+        self.xids = []
         self.presence = 0.0         # 0..1 appear/disappear animation
         self.target_presence = 1.0
         self.launch_start = 0.0     # >0 while bouncing
@@ -298,27 +303,39 @@ class DockItem:
         self._gicon = None
 
     @property
+    def windows(self):
+        """Live Wnck windows for this item (only use them within the current callback)."""
+        out = []
+        for x in self.xids:
+            w = Wnck.Window.get(x)
+            if w is not None:
+                out.append(w)
+        return out
+
+    @property
     def name(self):
         if self.info:
             return self.info.get_display_name() or self.info.get_name()
-        if self.windows:
-            w = self.windows[0]
-            return w.get_class_group_name() or w.get_name()
+        wins = self.windows
+        if wins:
+            return wins[0].get_class_group_name() or wins[0].get_name()
         return self.key
 
     def gicon(self):
         if self._gicon is not None:
             return self._gicon
         g = self.info.get_icon() if self.info else None
-        if g is None and self.windows:
-            w = self.windows[0]
+        wins = self.windows
+        if g is None and wins:
+            w = wins[0]
             theme = Gtk.IconTheme.get_default()
             for n in (w.get_class_instance_name(), w.get_class_group_name()):
                 if n and theme.has_icon(n.lower()):
                     g = Gio.ThemedIcon.new(n.lower())
                     break
             if g is None:
-                g = w.get_icon()   # GdkPixbuf is a GIcon
+                pb = w.get_icon()   # owned by the window: copy so it survives it
+                g = pb.copy() if pb is not None else None   # GdkPixbuf is a GIcon
         self._gicon = g
         return g
 
@@ -395,7 +412,7 @@ class Dock(Gtk.Window):
         self.win_seq = {}           # xid -> open order
         self.app_seq = {}           # app key -> first-opened order (stable ordering)
         self._seq = 0
-        self.pending = {}           # app key -> (monotonic, workspace) for launches in flight
+        self.pending = {}           # app key -> (monotonic, workspace number) for launches in flight
 
         # animation state
         self.shown = not self.cfg['autohide']
@@ -425,6 +442,12 @@ class Dock(Gtk.Window):
         self.drag_remove = False
         self._menu = None
         self.settings_win = None
+
+        self._dwell_item = None
+        self._dwell_since = 0.0
+        self._preview_block = None
+        self._preview_leave = None
+        self.preview = PreviewPopup(self)
 
         self._setup_window()
         self._compute_metrics()
@@ -576,17 +599,24 @@ class Dock(Gtk.Window):
         self._keep_on_ws(w)
         self.queue_rebuild()
 
+    def _ws(self, num):
+        """Workspace by number, looked up fresh (never keep Wnck objects around)."""
+        if num is None:
+            return None
+        return self.screen.get_workspace(num)
+
     def _keep_on_ws(self, w):
         fresh = getattr(self, '_fresh', {})
         ent = fresh.get(w.get_xid())
         if not ent:
             return
-        deadline, ws = ent
+        deadline, ws_num = ent
         if time.monotonic() > deadline:
             fresh.pop(w.get_xid(), None)
             return
+        ws = self._ws(ws_num)
         cur = w.get_workspace()
-        if ws is not None and cur is not None and cur != ws and not w.is_pinned():
+        if ws is not None and cur is not None and cur.get_number() != ws_num and not w.is_pinned():
             w.move_to_workspace(ws)
 
     def _on_active_window_changed(self, screen, prev):
@@ -596,13 +626,14 @@ class Dock(Gtk.Window):
             p = self.pending.get(key) if key else None
             # A single-instance app answered our launch by raising its window on another
             # workspace. Bring that window here instead of dragging the user away.
-            if p and time.monotonic() - p[0] < 8 and p[1] is not None:
+            target = self._ws(p[1]) if p else None
+            if p and time.monotonic() - p[0] < 8 and target is not None:
                 ws = w.get_workspace()
-                if ws is not None and ws != p[1] and not w.is_pinned():
+                if ws is not None and ws.get_number() != p[1] and not w.is_pinned():
                     self.pending.pop(key, None)
                     t = self._ts()
-                    w.move_to_workspace(p[1])
-                    p[1].activate(t)
+                    w.move_to_workspace(target)
+                    target.activate(t)
                     w.activate(t)
                     for it in self.items:
                         if it.key == key:
@@ -653,20 +684,22 @@ class Dock(Gtk.Window):
                 it = DockItem(k, info)
                 it.presence = 1.0 if instant else 0.0
             it.pinned = k in pinned
-            it.windows = groups.get(k, [])
+            it.xids = [w.get_xid() for w in groups.get(k, [])]
             it.target_presence = 1.0
             if instant:
                 it.presence = 1.0
-            if not it.windows and k in self.pending and time.monotonic() - self.pending[k][0] > 15:
+            if not it.xids and k in self.pending and time.monotonic() - self.pending[k][0] > 15:
                 self.pending.pop(k, None)
             new_items.append(it)
         if not instant:
             for idx, it in enumerate(self.items):
                 if it.key not in desired_set and it.presence > 0.01:
                     it.target_presence = 0.0
-                    it.windows = []
+                    it.xids = []
                     new_items.insert(min(idx, len(new_items)), it)
         self.items = new_items
+        if self.preview.get_visible():
+            self.preview.sync()
         self._update_icon_geometry()
         self.queue_draw()
         self.ensure_tick()
@@ -823,6 +856,7 @@ class Dock(Gtk.Window):
         r = self._region_rect
         inside = bool(r and r[0] <= x < r[2] and r[1] <= y <= r[3] and on_monitor)
         inside = inside or (self.shown and at_edge)
+        in_preview = self.preview.contains(px, py)
         if not at_edge:
             self._edge_armed = True
 
@@ -833,7 +867,7 @@ class Dock(Gtk.Window):
             self.shown = True
             self._leave_since = None
         elif self.shown:
-            if inside:
+            if inside or in_preview:
                 self._leave_since = None
             else:
                 if self._leave_since is None:
@@ -853,7 +887,8 @@ class Dock(Gtk.Window):
                 self._edge_since = None
 
         changed = was_shown != self.shown
-        if not self.menu_open:
+        self._update_preview(now, x, y, self.shown and inside, in_preview)
+        if not self.menu_open and not in_preview:     # wave stays frozen while in the preview
             hovering = self.shown and (inside or self.dragging is not None)
             ht = 1.0 if hovering else 0.0
             if ht != self.hover_target:
@@ -867,6 +902,52 @@ class Dock(Gtk.Window):
         if changed:
             self._apply_region()
             self.ensure_tick()
+
+    # ----- window previews -----------------------------------------------------------
+    def _update_preview(self, now, x, y, hovering, in_preview):
+        pv = self.preview
+        if (not self.cfg['previews'] or self.menu_open or self.dragging is not None
+                or self.press_item is not None or not self.shown):
+            if pv.get_visible():
+                pv.hide_preview()
+            self._dwell_item = None
+            return
+        if in_preview:
+            self._preview_leave = None
+            return
+        it = self.item_at(x, y) if hovering else None
+        if it is not self._dwell_item:
+            self._dwell_item = it
+            self._dwell_since = now
+            if it is None or it.key != self._preview_block:
+                self._preview_block = None
+        if it is not None and it.xids and it.key != self._preview_block:
+            self._preview_leave = None
+            if pv.get_visible():
+                if pv.item is not it:
+                    self._show_preview(it)             # once open, previews follow the pointer
+            elif (now - self._dwell_since) * 1000 >= self.cfg['preview_delay']:
+                self._show_preview(it)
+            return
+        if pv.get_visible():
+            if it is not None:                         # an icon without windows: close at once
+                pv.hide_preview()
+            elif self._preview_leave is None:
+                self._preview_leave = now
+            elif now - self._preview_leave > 0.35:     # grace to travel from icon to preview
+                pv.hide_preview()
+                self._preview_leave = None
+
+    def _show_preview(self, it):
+        slot = self._slot_of(it)
+        if not slot:
+            return
+        x0, w = slot
+        base = self.H - self.margin - self.ind_h
+        cx = self.win_x + x0 + w / 2
+        bottom = self.win_y + base - self.max_icon - 10
+        self.preview.show_for(it, cx, bottom, self.mon)
+        self.queue_draw()
 
     # ----- animation loop ---------------------------------------------------------
     def ensure_tick(self):
@@ -957,16 +1038,17 @@ class Dock(Gtk.Window):
             if it is self.dragging and self.drag_remove:
                 alpha *= 0.35
             self._draw_icon(cr, it, x0, base - w - bounce, w, scale, alpha, 0.38 if it.pressed else 0.0)
-            if it.windows and it.target_presence > 0:
-                focused = any(win.get_xid() == active_xid and not win.is_minimized() for win in it.windows)
-                self._draw_indicator(cr, x0 + w / 2, base + self.ind_h / 2, len(it.windows), focused,
+            wins = it.windows if it.xids else []
+            if wins and it.target_presence > 0:
+                focused = any(win.get_xid() == active_xid and not win.is_minimized() for win in wins)
+                self._draw_indicator(cr, x0 + w / 2, base + self.ind_h / 2, len(wins), focused,
                                      accent, theme == 'transparent', alpha)
             if (self.cursor_x is not None and x0 - self.G / 2 <= self.cursor_x < x0 + w + self.G / 2
                     and it.target_presence > 0):
                 hover_slot = (it, x0, w, bounce)
 
         if (self.cfg['show_labels'] and hover_slot and self.hover > 0.6 and not self.menu_open
-                and self.dragging is None):
+                and self.dragging is None and not self.preview.get_visible()):
             it, x0, w, bounce = hover_slot
             self._draw_label(cr, it.name, x0 + w / 2, base - w - bounce - 8, (self.hover - 0.6) / 0.4)
         return False
@@ -1062,7 +1144,7 @@ class Dock(Gtk.Window):
     def _draw_label(self, cr, text, cx, bottom, alpha):
         alpha = clamp(alpha, 0, 1)
         layout = self.create_pango_layout(text)
-        fd = self.get_style_context().get_font(Gtk.StateFlags.NORMAL).copy()
+        fd = Pango.FontDescription.from_string(Gtk.Settings.get_default().props.gtk_font_name or 'Sans 10')
         fd.set_weight(Pango.Weight.SEMIBOLD)
         layout.set_font_description(fd)
         tw, th = layout.get_pixel_size()
@@ -1115,6 +1197,8 @@ class Dock(Gtk.Window):
         if ev.type != Gdk.EventType.BUTTON_PRESS:
             return True
         it = self.item_at(ev.x, ev.y)
+        self.preview.hide_preview()
+        self._preview_block = it.key if it else None
         self.press_item = it
         self.press_x = ev.x
         self.press_active_xid = self._active_xid()   # before anything can shift focus
@@ -1223,9 +1307,18 @@ class Dock(Gtk.Window):
         except GLib.Error as e:
             log('launch failed:', it.key, e.message)
             return
-        self.pending[it.key] = (time.monotonic(), ws)
+        self.pending[it.key] = (time.monotonic(), ws.get_number() if ws is not None else None)
         it.launch_start = time.monotonic()
         self.ensure_tick()
+
+    def activate_xid(self, xid, t=None):
+        w = Wnck.Window.get(xid)
+        if w is None:
+            return
+        t = t or self._ts()
+        if w.is_minimized():
+            w.unminimize(t)
+        w.activate(t)
 
     def close_windows(self, it):
         t = self._ts()
@@ -1257,13 +1350,13 @@ class Dock(Gtk.Window):
             m.append(Gtk.SeparatorMenuItem())
 
         if it is not None:
-            if len(it.windows) > 1:
-                for w in it.windows:
+            wins = it.windows
+            if len(wins) > 1:
+                for w in wins:
                     title = w.get_name() or it.name
                     if len(title) > 48:
                         title = title[:46] + '…'
-                    add(title, lambda w=w: (w.unminimize(self._ts()) if w.is_minimized() else None,
-                                            w.activate(self._ts())))
+                    add(title, lambda x=w.get_xid(): self.activate_xid(x))
                 sep()
             if it.info:
                 add('New Window', lambda: self.launch(it, self._ts(), force_new=True))
@@ -1274,8 +1367,8 @@ class Dock(Gtk.Window):
                     add(it.info.get_action_name(a), lambda a=a: self.launch(it, self._ts(), action=a))
                 sep()
                 add('Unpin from Dock' if it.pinned else 'Pin to Dock', lambda: self.toggle_pin(it))
-            if it.windows:
-                n = len(it.windows)
+            if wins:
+                n = len(wins)
                 add('Close Window' if n == 1 else f'Close All {n} Windows', lambda: self.close_windows(it))
             sep()
         add('Dock Settings…', self.open_settings)
@@ -1318,6 +1411,305 @@ class Dock(Gtk.Window):
             self.settings_win.connect('destroy', gone)
         self.settings_win.present()
         self.ensure_tick()
+
+
+# --------------------------------------------------------------------------- window previews
+
+def capture_window(xid):
+    """Snapshot of a window's current contents (works for covered windows thanks to the
+    compositor; minimized windows are unmapped and return None)."""
+    disp = Gdk.Display.get_default()
+    disp.error_trap_push()
+    pb = None
+    try:
+        gw = GdkX11.X11Window.foreign_new_for_display(disp, xid)
+        if gw is not None:
+            w, h = gw.get_width(), gw.get_height()
+            if w > 1 and h > 1:
+                pb = Gdk.pixbuf_get_from_window(gw, 0, 0, w, h)
+    except Exception:
+        pb = None
+    finally:
+        disp.error_trap_pop_ignored()
+    return pb
+
+
+class PreviewPopup(Gtk.Window):
+    """Thumbnails of an app's windows on this workspace, shown above its dock icon."""
+    TW, TH = 224, 140          # thumbnail box (logical px)
+    PAD, GAP, TITLE_H, CARD_PAD = 10, 8, 26, 8
+
+    def __init__(self, dock):
+        super().__init__(type=Gtk.WindowType.POPUP)
+        self.dock = dock
+        self.set_app_paintable(True)
+        vis = self.get_screen().get_rgba_visual()
+        if vis:
+            self.set_visual(vis)
+        self.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK |
+                        Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.connect('draw', self._draw)
+        self.connect('motion-notify-event', self._motion)
+        self.connect('button-press-event', lambda *a: True)
+        self.connect('button-release-event', self._release)
+        self.connect('leave-notify-event', self._leave)
+        self.item = None
+        self.cards = []            # dicts: xid, title, thumb (pixbuf|None), minimized, active
+        self.thumbs = {}           # xid -> last good scaled thumbnail
+        self.hover = -1
+        self.hover_close = False
+        self.rect = None           # (x, y, w, h) in root coordinates
+        self.k = 1.0               # shrink factor when many windows
+        self._anchor = None
+        self._refresh_id = 0
+
+    # --- public
+    def contains(self, x, y):
+        r = self.rect
+        if not (self.get_visible() and r):
+            return False
+        # include the small gap down to the icons so travelling up doesn't close it
+        return r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3] + 14
+
+    def show_for(self, item, cx, bottom, mon):
+        self.item = item
+        self._anchor = (cx, bottom, mon)
+        self.hover, self.hover_close = -1, False
+        self._rebuild_cards(capture=True)
+        if not self.cards:
+            self.hide_preview()
+            return
+        self._place()
+        self.show()
+        self.queue_draw()
+        if not self._refresh_id:
+            self._refresh_id = GLib.timeout_add(1500, self._refresh)
+
+    def hide_preview(self):
+        if self._refresh_id:
+            GLib.source_remove(self._refresh_id)
+            self._refresh_id = 0
+        self.item = None
+        self.cards = []
+        self.rect = None
+        self.hover = -1
+        if self.get_visible():
+            self.hide()
+            self.dock.queue_draw()
+
+    def sync(self):
+        """The app's windows changed (opened/closed/moved)."""
+        if not self.item:
+            return
+        self._rebuild_cards(capture=False)
+        if not self.cards:
+            self.hide_preview()
+        else:
+            self._place()
+            self.queue_draw()
+
+    # --- internals
+    def _refresh(self):
+        if not self.get_visible() or self.item is None:
+            self._refresh_id = 0
+            return False
+        self._rebuild_cards(capture=True)
+        if not self.cards:
+            self._refresh_id = 0
+            self.hide_preview()
+            return False
+        self._place()
+        self.queue_draw()
+        return True
+
+    def _rebuild_cards(self, capture):
+        scale = self.get_scale_factor()
+        active = self.dock.screen.get_active_window()
+        active_xid = active.get_xid() if active else None
+        cards = []
+        for w in self.item.windows:
+            xid = w.get_xid()
+            mini = w.is_minimized()
+            if capture and not mini:
+                pb = capture_window(xid)
+                if pb is not None:
+                    bw, bh = self.TW * scale, self.TH * scale
+                    f = min(bw / pb.get_width(), bh / pb.get_height(), 1.0)
+                    self.thumbs[xid] = pb.scale_simple(max(1, int(pb.get_width() * f)),
+                                                       max(1, int(pb.get_height() * f)),
+                                                       GdkPixbuf.InterpType.BILINEAR)
+            cards.append({'xid': xid, 'title': w.get_name() or self.item.name,
+                          'thumb': self.thumbs.get(xid), 'minimized': mini,
+                          'active': xid == active_xid and not mini})
+        self.cards = cards
+        live = {c['xid'] for c in cards}
+        for x in [x for x in self.thumbs if x not in live and Wnck.Window.get(x) is None]:
+            del self.thumbs[x]
+        if self.hover >= len(cards):
+            self.hover = -1
+
+    def _card_size(self):
+        k = self.k
+        return (self.TW * k + 2 * self.CARD_PAD, self.TITLE_H + self.TH * k + self.CARD_PAD + 4)
+
+    def _place(self):
+        cx, bottom, mon = self._anchor
+        n = len(self.cards)
+        self.k = 1.0
+        full = 2 * self.PAD + n * (self.TW + 2 * self.CARD_PAD) + (n - 1) * self.GAP
+        avail = mon.width - 24
+        if full > avail:
+            self.k = max(0.35, (avail - 2 * self.PAD - (n - 1) * self.GAP - n * 2 * self.CARD_PAD) / (n * self.TW))
+        cw, ch = self._card_size()
+        W = int(2 * self.PAD + n * cw + (n - 1) * self.GAP)
+        H = int(2 * self.PAD + ch)
+        x = int(clamp(cx - W / 2, mon.x + 8, mon.x + mon.width - W - 8))
+        y = int(max(mon.y + 8, bottom - H))
+        self.rect = (x, y, W, H)
+        self.resize(W, H)
+        self.move(x, y)
+
+    def _hit(self, x, y):
+        cw, ch = self._card_size()
+        for i in range(len(self.cards)):
+            x0 = self.PAD + i * (cw + self.GAP)
+            y0 = self.PAD
+            if x0 <= x < x0 + cw and y0 <= y < y0 + ch:
+                bx, by = x0 + cw - 15, y0 + 13
+                return i, (x - bx) ** 2 + (y - by) ** 2 <= 11 ** 2
+        return -1, False
+
+    def _motion(self, w, ev):
+        h = self._hit(ev.x, ev.y)
+        if h != (self.hover, self.hover_close):
+            self.hover, self.hover_close = h
+            self.queue_draw()
+        return True
+
+    def _leave(self, w, ev):
+        if ev.detail != Gdk.NotifyType.INFERIOR:
+            self.hover, self.hover_close = -1, False
+            self.queue_draw()
+        return True
+
+    def _release(self, w, ev):
+        i, on_close = self._hit(ev.x, ev.y)
+        if i < 0:
+            return True
+        xid = self.cards[i]['xid']
+        t = ev.time or self.dock._ts()
+        win = Wnck.Window.get(xid)
+        if win is None:
+            self.sync()
+            return True
+        if on_close or ev.button == 2:
+            win.close(t)
+            GLib.timeout_add(300, lambda: (self.sync(), False)[1])
+        elif ev.button == 1:
+            item = self.item
+            self.hide_preview()
+            self.dock._preview_block = item.key if item else None
+            self.dock.activate_xid(xid, t)
+        return True
+
+    def _draw(self, w, cr):
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        if not self.cards or not self.rect:
+            return False
+        W, H = self.rect[2], self.rect[3]
+        rounded_rect(cr, 0.5, 0.5, W - 1, H - 1, 14)
+        cr.set_source_rgba(0.105, 0.11, 0.125, 0.95)
+        cr.fill_preserve()
+        cr.set_source_rgba(1, 1, 1, 0.10)
+        cr.set_line_width(1)
+        cr.stroke()
+
+        scale = self.get_scale_factor()
+        accent = self.dock._accent()
+        cw, ch = self._card_size()
+        tw, th = self.TW * self.k, self.TH * self.k
+        fd = Pango.FontDescription.from_string(Gtk.Settings.get_default().props.gtk_font_name or 'Sans 10')
+        for i, c in enumerate(self.cards):
+            x0 = self.PAD + i * (cw + self.GAP)
+            y0 = self.PAD
+            hov = i == self.hover
+            if hov:
+                rounded_rect(cr, x0, y0, cw, ch, 10)
+                cr.set_source_rgba(1, 1, 1, 0.09)
+                cr.fill()
+            # title
+            layout = self.create_pango_layout(c['title'])
+            layout.set_font_description(fd)
+            layout.set_width(int((cw - 2 * self.CARD_PAD - (22 if hov else 0)) * Pango.SCALE))
+            layout.set_ellipsize(Pango.EllipsizeMode.END)
+            cr.move_to(x0 + self.CARD_PAD, y0 + 5)
+            cr.set_source_rgba(1, 1, 1, 0.92)
+            PangoCairo.show_layout(cr, layout)
+            # thumbnail
+            bx, by = x0 + self.CARD_PAD, y0 + self.TITLE_H
+            pb = c['thumb']
+            alpha = 0.5 if c['minimized'] else 1.0
+            if pb is not None:
+                pw, ph = pb.get_width() / scale, pb.get_height() / scale
+                f = min(tw / pw, th / ph, 1.0)
+                dw, dh = pw * f, ph * f
+                dx, dy = bx + (tw - dw) / 2, by + (th - dh) / 2
+                cr.save()
+                rounded_rect(cr, dx, dy, dw, dh, 6)
+                cr.clip()
+                cr.translate(dx, dy)
+                cr.scale(f / scale, f / scale)
+                Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+                cr.get_source().set_filter(cairo.FILTER_GOOD)
+                cr.paint_with_alpha(alpha)
+                cr.restore()
+                rounded_rect(cr, dx + 0.5, dy + 0.5, dw - 1, dh - 1, 6)
+                cr.set_source_rgba(1, 1, 1, 0.10)
+                cr.stroke()
+            else:                       # minimized and never seen: show the app icon
+                rounded_rect(cr, bx, by, tw, th, 6)
+                cr.set_source_rgba(1, 1, 1, 0.05)
+                cr.fill()
+                size = int(min(64, th * 0.55))
+                ent = self.dock.icons.get(self.item, size, scale) if self.item else None
+                if ent:
+                    surf, iw, ih = ent
+                    cr.set_source_surface(surf, bx + (tw - iw) / 2, by + (th - ih) / 2)
+                    cr.paint_with_alpha(0.8)
+            if c['minimized']:
+                tag = self.create_pango_layout('Minimized')
+                small = fd.copy()
+                small.set_size(int(small.get_size() * 0.85))
+                tag.set_font_description(small)
+                lw, lh = tag.get_pixel_size()
+                tx, ty = bx + (tw - lw - 14) / 2, by + th - lh - 12
+                rounded_rect(cr, tx, ty, lw + 14, lh + 6, (lh + 6) / 2)
+                cr.set_source_rgba(0, 0, 0, 0.55)
+                cr.fill()
+                cr.move_to(tx + 7, ty + 3)
+                cr.set_source_rgba(1, 1, 1, 0.9)
+                PangoCairo.show_layout(cr, tag)
+            if c['active']:
+                rounded_rect(cr, x0 + cw / 2 - 14, y0 + ch - 4, 28, 3, 1.5)
+                cr.set_source_rgb(*accent)
+                cr.fill()
+            if hov:                     # close button
+                bx2, by2 = x0 + cw - 15, y0 + 13
+                cr.arc(bx2, by2, 9, 0, 2 * math.pi)
+                cr.set_source_rgba(0.9, 0.3, 0.3, 0.95) if self.hover_close else cr.set_source_rgba(1, 1, 1, 0.16)
+                cr.fill()
+                cr.set_source_rgba(1, 1, 1, 0.95)
+                cr.set_line_width(1.6)
+                d = 3.6
+                cr.move_to(bx2 - d, by2 - d)
+                cr.line_to(bx2 + d, by2 + d)
+                cr.move_to(bx2 + d, by2 - d)
+                cr.line_to(bx2 - d, by2 + d)
+                cr.stroke()
+        return False
 
 
 # --------------------------------------------------------------------------- settings window
@@ -1392,6 +1784,8 @@ class SettingsWindow(Gtk.Window):
         sw_auto.connect('notify::active', lambda s, p: set_autostart(s.get_active()))
         g.attach(lbl, 0, 3, 1, 1)
         g.attach(sw_auto, 1, 3, 1, 1)
+        self._switch(g, 4, 'Window previews when resting on an icon', 'previews')
+        self._scale(g, 5, 'Preview delay', 'preview_delay', 100, 1500, 50, fmt=lambda v: f'{int(v)} ms', integer=True)
 
         # --- Appearance
         g = self._section(body, 'Appearance')
@@ -1618,7 +2012,60 @@ class WaveDockApp(Gtk.Application):
         Gtk.Application.do_shutdown(self)
 
 
+LOG_DIR = os.path.join(GLib.get_user_cache_dir(), 'wavedock')
+LOG_FILE = os.path.join(LOG_DIR, 'wavedock.log')
+
+
+def _open_log():
+    os.makedirs(LOG_DIR, exist_ok=True)
+    try:
+        if os.path.getsize(LOG_FILE) > 1_000_000:          # keep it small
+            os.replace(LOG_FILE, LOG_FILE + '.old')
+    except OSError:
+        pass
+    return open(LOG_FILE, 'a', buffering=1)
+
+
+def supervise():
+    """Run the dock in a child process and bring it back if it ever crashes."""
+    import subprocess
+    logf = _open_log()
+    env = dict(os.environ, WAVEDOCK_SUPERVISED='1')
+    crashes = []
+    child = None
+
+    def stop(sig, frame):
+        if child and child.poll() is None:
+            child.terminate()
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    while True:
+        child = subprocess.Popen([sys.executable, os.path.abspath(__file__)], env=env)
+        rc = child.wait()
+        if rc in (0, -signal.SIGTERM, -signal.SIGINT, -signal.SIGHUP, -signal.SIGKILL):
+            return 0
+        now = time.monotonic()
+        crashes = [t for t in crashes if now - t < 120] + [now]
+        logf.write(f'{time.strftime("%F %T")} dock exited with code {rc}; restarting\n')
+        if len(crashes) >= 5:
+            logf.write(f'{time.strftime("%F %T")} crashed 5 times in 2 minutes; giving up\n')
+            return rc
+        time.sleep(1)
+
+
 def main():
+    # Plain `wavedock` starts a small supervisor that restarts the dock after a crash.
+    if (len(sys.argv) == 1 and os.environ.get('WAVEDOCK_SUPERVISED') != '1'
+            and not os.environ.get('WAVEDOCK_NO_SUPERVISOR')):
+        return supervise()
+    if os.environ.get('WAVEDOCK_SUPERVISED') == '1':
+        import faulthandler
+        logf = _open_log()
+        logf.write(f'{time.strftime("%F %T")} WaveDock {__version__} started (pid {os.getpid()})\n')
+        faulthandler.enable(file=logf)            # Python stack of any hard crash
+        if not sys.stderr.isatty():               # warnings & tracebacks go to the log too
+            os.dup2(logf.fileno(), 2)
     GLib.set_prgname(PRGNAME)
     GLib.set_application_name(APP_NAME)
     if os.environ.get('XDG_SESSION_TYPE', 'x11') == 'wayland':

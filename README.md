@@ -16,6 +16,7 @@ macOS-style wave magnification · Plank-like simplicity · strict per-workspace 
 - **Same icons as the Mint menu:** windows are matched to the same `.desktop` entries the Cinnamon menu uses, so there are no "?" placeholders or mismatched icons.
 - **Strict workspace isolation:** only apps on the current workspace show running dots, and unpinned apps from other workspaces don't appear.
 - **Spawn, don't switch:** clicking an app that only runs on another workspace opens a **new window here**. It never pulls you to another workspace.
+- **Window previews:** rest the pointer on an icon for half a second to see live thumbnails of that app's windows on this workspace. Click a thumbnail to switch to it, or click its × to close it.
 - **Click to focus, click again to minimize.** Middle-click or Ctrl+click always opens a new window. Scrolling over an icon cycles that app's windows.
 - **Always-hide overlay:** the dock takes no screen space, and appears only when the pointer touches the **very bottom edge** of the screen. Video players and scrollbars near the bottom won't trigger it.
 - **Stable order:** pinned apps stay where you put them, and running apps are added in the order they were opened. Icons never jump around.
@@ -57,6 +58,7 @@ sudo apt remove wavedock  # .deb install
 | Click an unfocused or minimized app | Brings it to the front |
 | Click the focused app | Minimizes it |
 | Middle-click / Ctrl+click | Always opens a new window |
+| Rest the pointer on an icon | Window previews (click one to switch, × to close) |
 | Scroll over an icon | Cycles that app's windows on this workspace |
 | Drag a pinned icon sideways / up off the dock | Reorder / unpin |
 | Right-click an icon | Windows, New Window, app actions, Pin/Unpin, Close, Dock Settings… |
@@ -74,11 +76,15 @@ wavedock --version
 
 Open them from the right-click menu → **Dock Settings…**:
 
-- Always-hide on/off, hide delay, reveal delay, start at login
+- Always-hide on/off, hide delay, reveal delay, start at login, window previews and their delay
 - Theme, icon size, icon spacing, magnification on/off, zoom intensity, zoom width, app-name labels, distance from the screen edge
 - Pinned applications: add, remove, reorder
 
 Settings are stored in `~/.config/wavedock/config.json`.
+
+## Troubleshooting
+
+If the dock ever crashes, it restarts itself within a second. Crashes and warnings are written to `~/.cache/wavedock/wavedock.log`. Please attach that file when you [report a bug](../../issues).
 
 ## Notes and limitations
 
