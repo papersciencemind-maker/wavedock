@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=WaveDock Settings
+GenericName=Dock Settings
+Comment=Configure the WaveDock dock
+Exec=wavedock --settings
+Icon=wavedock
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=dock;plank;launcher;taskbar;
+StartupWMClass=wavedock
