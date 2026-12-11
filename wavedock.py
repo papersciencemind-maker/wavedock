@@ -46,7 +46,9 @@ AUTOSTART_FILE = os.path.join(GLib.get_user_config_dir(), 'autostart', 'wavedock
 THEMES = [('transparent', 'True Transparent'), ('translucent', 'Translucent'), ('matte', 'Matte')]
 
 DEFAULTS = {
-    'autohide': True,        # always-hide overlay
+    'hide_mode': 'always',   # always | dodge (hide when a window covers it) | never
+    'position': 'bottom',    # bottom | left | right
+    'monitor': '',           # connector name (e.g. eDP-1); '' = primary monitor
     'hide_delay': 350,       # ms the pointer must be gone before hiding
     'reveal_delay': 0,       # ms the pointer must rest on the bottom edge before revealing
     'theme': 'transparent',
@@ -140,7 +142,11 @@ class Config:
         self._save_id = 0
         try:
             with open(CONFIG_FILE) as f:
-                self.data.update(json.load(f))
+                loaded = json.load(f)
+            if 'autohide' in loaded and 'hide_mode' not in loaded:      # 1.0/1.1 configs
+                loaded['hide_mode'] = 'always' if loaded['autohide'] else 'never'
+            loaded.pop('autohide', None)
+            self.data.update(loaded)
         except FileNotFoundError:
             self.first_run = True
         except Exception as e:
@@ -276,6 +282,28 @@ class AppIndex:
                     if cand in table:
                         return table[cand]
         return None
+
+
+class quiet_stderr:
+    """While launching an app, point fd 2 at /dev/null so the app does not inherit
+    (and fill up) the dock's own log file."""
+    def __enter__(self):
+        self.saved = None
+        if os.environ.get('WAVEDOCK_SUPERVISED') == '1':
+            try:
+                self.saved = os.dup(2)
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull, 2)
+                os.close(devnull)
+            except OSError:
+                self.saved = None
+        return self
+
+    def __exit__(self, *exc):
+        if self.saved is not None:
+            os.dup2(self.saved, 2)
+            os.close(self.saved)
+        return False
 
 
 def new_window_action(info):
@@ -415,7 +443,8 @@ class Dock(Gtk.Window):
         self.pending = {}           # app key -> (monotonic, workspace number) for launches in flight
 
         # animation state
-        self.shown = not self.cfg['autohide']
+        self.shown = self.cfg['hide_mode'] == 'never'
+        self._overlap = False       # dodge mode: a window covers the dock area
         self.show_v = 1.0 if self.shown else 0.0
         self.hover = 0.0
         self.hover_target = 0.0
@@ -440,6 +469,7 @@ class Dock(Gtk.Window):
         self.press_active_xid = None
         self.dragging = None
         self.drag_remove = False
+        self.dnd_active = False     # something is being dragged over the dock from outside
         self._menu = None
         self.settings_win = None
 
@@ -471,6 +501,7 @@ class Dock(Gtk.Window):
         if self.cfg.first_run:
             self.peek_until = time.monotonic() + 2.5
         GLib.timeout_add(40, self._poll)
+        GLib.timeout_add(250, self._check_overlap)
         self.ensure_tick()
 
     # ----- window setup ---------------------------------------------------
@@ -519,16 +550,57 @@ class Dock(Gtk.Window):
         self.max_icon = int(math.ceil(S * self.Z))
         self.H = int(self.margin + self.pill_h + max(S * (self.Z - 1), S * 0.4) + self.label_room + 6)
 
-    def _place_window(self):
+    def _monitor(self):
         disp = Gdk.Display.get_default()
-        mon = disp.get_primary_monitor() or disp.get_monitor(0)
-        self.mon = mon.get_geometry()
-        self.W = self.mon.width
-        self.win_x = self.mon.x
-        self.win_y = self.mon.y + self.mon.height - self.H
-        self.set_size_request(self.W, self.H)
-        self.resize(self.W, self.H)
+        want = self.cfg['monitor']
+        if want:
+            scr = Gdk.Screen.get_default()
+            for i in range(disp.get_n_monitors()):
+                if scr.get_monitor_plug_name(i) == want:
+                    return disp.get_monitor(i)
+        return disp.get_primary_monitor() or disp.get_monitor(0)
+
+    # The dock is laid out in "logical" coordinates as if it sat on the bottom edge:
+    # x runs along the dock (0..W), y runs across it with the screen edge at y = H.
+    # These helpers turn that into real window coordinates for the left/right edges.
+    def _map_rect(self, x, y, w, h):
+        if self.side == 'left':
+            return (self.H - y - h, x, h, w)
+        if self.side == 'right':
+            return (y, x, h, w)
+        return (x, y, w, h)
+
+    def _map_pt(self, x, y):
+        if self.side == 'left':
+            return (self.H - y, x)
+        if self.side == 'right':
+            return (y, x)
+        return (x, y)
+
+    def _to_logical(self, wx, wy):
+        if self.side == 'left':
+            return (wy, self.H - wx)
+        if self.side == 'right':
+            return (wy, wx)
+        return (wx, wy)
+
+    def _place_window(self):
+        self.side = self.cfg['position'] if self.cfg['position'] in ('bottom', 'left', 'right') else 'bottom'
+        g = self.mon = self._monitor().get_geometry()
+        if self.side == 'bottom':
+            self.W = g.width
+            ww, wh = g.width, self.H
+            self.win_x, self.win_y = g.x, g.y + g.height - self.H
+        else:
+            self.W = g.height
+            ww, wh = self.H, g.height
+            self.win_x = g.x if self.side == 'left' else g.x + g.width - self.H
+            self.win_y = g.y
+        self.set_size_request(ww, wh)
+        self.resize(ww, wh)
         self.move(self.win_x, self.win_y)
+        if hasattr(self, 'preview'):
+            self.preview.hide_preview()
         self._region_key = None
         self._update_icon_geometry()
         self.queue_draw()
@@ -712,11 +784,12 @@ class Dock(Gtk.Window):
         live = [it for it in self.items if it.target_presence > 0]
         total = 2 * P + len(live) * S + max(0, len(live) - 1) * G
         x = (self.W - total) / 2 + P
-        y = self.win_y + self.H - self.margin - self.ind_h - S
+        y = self.H - self.margin - self.ind_h - S
         for it in live:
+            rx, ry, rw, rh = self._map_rect(x, y, S, S)
             for w in it.windows:
                 try:
-                    w.set_icon_geometry(int(self.win_x + x), int(y), S, S)
+                    w.set_icon_geometry(int(self.win_x + rx), int(self.win_y + ry), int(rw), int(rh))
                 except Exception:
                     pass
             x += S + G
@@ -732,8 +805,11 @@ class Dock(Gtk.Window):
             if (old_S, old_Z) != (self.S, self.Z):
                 self.icons.clear()
             self._place_window()
-        elif key == 'autohide':
+        elif key in ('position', 'monitor'):
+            self._place_window()
+        elif key == 'hide_mode':
             self._leave_since = None
+            self._check_overlap()
         self.queue_draw()
         self.ensure_tick()
 
@@ -838,7 +914,8 @@ class Dock(Gtk.Window):
         if key is None:
             region = cairo.Region()                     # fully click-through
         else:
-            region = cairo.Region(cairo.RectangleInt(x0, y0, x1 - x0, self.H - y0))
+            rx, ry, rw, rh = self._map_rect(x0, y0, x1 - x0, self.H - y0)
+            region = cairo.Region(cairo.RectangleInt(int(rx), int(ry), int(rw), int(rh)))
         self.input_shape_combine_region(region)
 
     def _poll(self):
@@ -847,11 +924,17 @@ class Dock(Gtk.Window):
 
     def _update_state(self, now):
         px, py = self._pointer()
-        x, y = px - self.win_x, py - self.win_y
+        x, y = self._to_logical(px - self.win_x, py - self.win_y)
         L = self._L or self._layout()
         S = self.S
-        on_monitor = self.mon.x <= px < self.mon.x + self.mon.width
-        at_edge = (on_monitor and py >= self.mon.y + self.mon.height - 1 and
+        m = self.mon
+        if self.side == 'bottom':
+            on_monitor = m.x <= px < m.x + m.width
+            touching = py >= m.y + m.height - 1
+        else:
+            on_monitor = m.y <= py < m.y + m.height
+            touching = px <= m.x if self.side == 'left' else px >= m.x + m.width - 1
+        at_edge = (on_monitor and touching and
                    L.rest_left - S <= x <= L.rest_left + L.rest_total + S)
         r = self._region_rect
         inside = bool(r and r[0] <= x < r[2] and r[1] <= y <= r[3] and on_monitor)
@@ -861,8 +944,10 @@ class Dock(Gtk.Window):
             self._edge_armed = True
 
         was_shown = self.shown
-        keep = (not self.cfg['autohide'] or self.force_show > 0 or self.menu_open or
-                self.dragging is not None or now < self.peek_until)
+        mode = self.cfg['hide_mode']
+        keep = (mode == 'never' or (mode == 'dodge' and not self._overlap) or self.force_show > 0
+                or self.menu_open or self.dragging is not None or self.dnd_active
+                or now < self.peek_until)
         if keep:
             self.shown = True
             self._leave_since = None
@@ -902,6 +987,36 @@ class Dock(Gtk.Window):
         if changed:
             self._apply_region()
             self.ensure_tick()
+
+    def _check_overlap(self):
+        """Dodge mode: is any window on this workspace covering the dock's spot?"""
+        hit = False
+        if self.cfg['hide_mode'] == 'dodge' and hasattr(self, 'screen'):
+            L = self._layout_rest()
+            rx, ry, rw, rh = self._map_rect(L.rest_left, L.pill_y, L.rest_total, self.H - L.pill_y)
+            rx, ry = rx + self.win_x, ry + self.win_y
+            ws = self.screen.get_active_workspace()
+            for w in self.screen.get_windows():
+                if not self._is_task_window(w) or w.is_minimized():
+                    continue
+                if ws is not None and not w.is_visible_on_workspace(ws):
+                    continue
+                wx, wy, ww, wh = w.get_geometry()
+                if wx < rx + rw and rx < wx + ww and wy < ry + rh and ry < wy + wh:
+                    hit = True
+                    break
+        if hit != self._overlap:
+            self._overlap = hit
+            self.ensure_tick()
+        return True
+
+    def _layout_rest(self):
+        saved = self.hover
+        self.hover = 0.0
+        try:
+            return self._layout()
+        finally:
+            self.hover = saved
 
     # ----- window previews -----------------------------------------------------------
     def _update_preview(self, now, x, y, hovering, in_preview):
@@ -944,9 +1059,8 @@ class Dock(Gtk.Window):
             return
         x0, w = slot
         base = self.H - self.margin - self.ind_h
-        cx = self.win_x + x0 + w / 2
-        bottom = self.win_y + base - self.max_icon - 10
-        self.preview.show_for(it, cx, bottom, self.mon)
+        ax, ay = self._map_pt(x0 + w / 2, base - self.max_icon - 10)
+        self.preview.show_for(it, self.win_x + ax, self.win_y + ay, self.mon, self.side)
         self.queue_draw()
 
     # ----- animation loop ---------------------------------------------------------
@@ -1015,7 +1129,8 @@ class Dock(Gtk.Window):
         e = self.show_v
         ease = 1 - (1 - e) ** 3
         slide = (1 - ease) * (self.margin + self.pill_h + S * (self.Z - 1) * self.hover + 10)
-        cr.translate(0, slide)
+        sx, sy = {'left': (-slide, 0), 'right': (slide, 0)}.get(self.side, (0, slide))
+        cr.translate(sx, sy)
 
         theme = self.cfg['theme']
         if theme != 'transparent' and L.slots:
@@ -1055,15 +1170,24 @@ class Dock(Gtk.Window):
 
     def _draw_pill(self, cr, x, y, w, h, theme):
         r = min(h / 2, self.S * 0.34)
+        x, y, w, h = self._map_rect(x, y, w, h)
+        sdx, sdy = {'left': (-2, 0), 'right': (2, 0)}.get(self.side, (0, 2))
+
+        def sheen():   # gradient from the inner side (away from the screen edge)
+            if self.side == 'left':
+                return cairo.LinearGradient(x + w, 0, x, 0)
+            if self.side == 'right':
+                return cairo.LinearGradient(x, 0, x + w, 0)
+            return cairo.LinearGradient(0, y, 0, y + h)
         if theme == 'matte':
             for i in range(1, 7):                          # soft depth
-                rounded_rect(cr, x - i, y - i + 2, w + 2 * i, h + 2 * i, r + i)
+                rounded_rect(cr, x - i + sdx, y - i + sdy, w + 2 * i, h + 2 * i, r + i)
                 cr.set_source_rgba(0, 0, 0, 0.028)
                 cr.fill()
             rounded_rect(cr, x, y, w, h, r)
             cr.set_source_rgba(0.145, 0.153, 0.172, 0.97)
             cr.fill_preserve()
-            g = cairo.LinearGradient(0, y, 0, y + h)
+            g = sheen()
             g.add_color_stop_rgba(0, 1, 1, 1, 0.06)
             g.add_color_stop_rgba(1, 1, 1, 1, 0.0)
             cr.set_source(g)
@@ -1074,13 +1198,13 @@ class Dock(Gtk.Window):
             cr.stroke()
         else:                                              # translucent (frosted look)
             for i in range(1, 5):
-                rounded_rect(cr, x - i, y - i + 2, w + 2 * i, h + 2 * i, r + i)
+                rounded_rect(cr, x - i + sdx, y - i + sdy, w + 2 * i, h + 2 * i, r + i)
                 cr.set_source_rgba(0, 0, 0, 0.022)
                 cr.fill()
             rounded_rect(cr, x, y, w, h, r)
             cr.set_source_rgba(0.13, 0.14, 0.17, 0.42)
             cr.fill_preserve()
-            g = cairo.LinearGradient(0, y, 0, y + h)
+            g = sheen()
             g.add_color_stop_rgba(0, 1, 1, 1, 0.16)
             g.add_color_stop_rgba(0.5, 1, 1, 1, 0.05)
             g.add_color_stop_rgba(1, 1, 1, 1, 0.03)
@@ -1093,6 +1217,7 @@ class Dock(Gtk.Window):
 
     def _draw_icon(self, cr, it, x, y, size, scale, alpha, dim):
         S = self.S
+        x, y, _, _ = self._map_rect(x, y, size, size)
         if size <= S + 0.25:
             bucket = S
         else:
@@ -1131,13 +1256,14 @@ class Dock(Gtk.Window):
             sp = r * 3.2
             shapes = [(cx + (i - (k - 1) / 2) * sp - r, cy - r, 2 * r, 2 * r) for i in range(k)]
             color = (1, 1, 1, 0.9)
+        shapes = [self._map_rect(*sh) for sh in shapes]
         if halo:   # keep indicators readable over any wallpaper without a background
             for x, y, w, h in shapes:
-                rounded_rect(cr, x - 1.2, y - 1.2, w + 2.4, h + 2.4, (h + 2.4) / 2)
+                rounded_rect(cr, x - 1.2, y - 1.2, w + 2.4, h + 2.4, (min(w, h) + 2.4) / 2)
             cr.set_source_rgba(0, 0, 0, 0.45 * alpha)
             cr.fill()
         for x, y, w, h in shapes:
-            rounded_rect(cr, x, y, w, h, h / 2)
+            rounded_rect(cr, x, y, w, h, min(w, h) / 2)
         cr.set_source_rgba(color[0], color[1], color[2], color[3] * alpha)
         cr.fill()
 
@@ -1149,8 +1275,13 @@ class Dock(Gtk.Window):
         layout.set_font_description(fd)
         tw, th = layout.get_pixel_size()
         bw, bh = tw + 22, th + 10
-        bx = clamp(cx - bw / 2, 4, self.W - bw - 4)
-        by = max(2, bottom - bh)
+        ax, ay = self._map_pt(cx, bottom)
+        if self.side == 'left':
+            bx, by = ax, clamp(ay - bh / 2, 4, self.W - bh - 4)
+        elif self.side == 'right':
+            bx, by = ax - bw, clamp(ay - bh / 2, 4, self.W - bh - 4)
+        else:
+            bx, by = clamp(ax - bw / 2, 4, self.W - bw - 4), max(2, ay - bh)
         cr.save()
         rounded_rect(cr, bx, by, bw, bh, bh / 2)
         cr.set_source_rgba(0.09, 0.09, 0.11, 0.86 * alpha)
@@ -1165,12 +1296,13 @@ class Dock(Gtk.Window):
 
     # ----- mouse ------------------------------------------------------------------
     def _on_motion(self, w, ev):
+        lx, ly = self._to_logical(ev.x, ev.y)
         if self.press_item is not None and ev.state & Gdk.ModifierType.BUTTON1_MASK:
-            if self.dragging is None and self.press_item.pinned and abs(ev.x - self.press_x) > 8:
+            if self.dragging is None and self.press_item.pinned and abs(lx - self.press_x) > 8:
                 self.dragging = self.press_item
                 self.press_item.pressed = False
             if self.dragging is not None:
-                self._drag_update(ev.x, ev.y)
+                self._drag_update(lx, ly)
         self.ensure_tick()
         return False
 
@@ -1196,11 +1328,12 @@ class Dock(Gtk.Window):
     def _on_press(self, w, ev):
         if ev.type != Gdk.EventType.BUTTON_PRESS:
             return True
-        it = self.item_at(ev.x, ev.y)
+        lx, ly = self._to_logical(ev.x, ev.y)
+        it = self.item_at(lx, ly)
         self.preview.hide_preview()
         self._preview_block = it.key if it else None
         self.press_item = it
-        self.press_x = ev.x
+        self.press_x = lx
         self.press_active_xid = self._active_xid()   # before anything can shift focus
         if ev.button == 3:
             self.press_item = None
@@ -1227,7 +1360,7 @@ class Dock(Gtk.Window):
             return True
         it.pressed = False
         self.queue_draw()
-        if it is not self.item_at(ev.x, ev.y):
+        if it is not self.item_at(*self._to_logical(ev.x, ev.y)):
             return True
         if ev.button == 1:
             if ev.state & Gdk.ModifierType.CONTROL_MASK:
@@ -1239,7 +1372,7 @@ class Dock(Gtk.Window):
         return True
 
     def _on_scroll(self, w, ev):
-        it = self.item_at(ev.x, ev.y)
+        it = self.item_at(*self._to_logical(ev.x, ev.y))
         if not it or not it.windows:
             return True
         d = 0
@@ -1283,7 +1416,7 @@ class Dock(Gtk.Window):
                 w.unminimize(t)
             stacked[-1].activate(t)
 
-    def launch(self, it, t, force_new=False, action=None):
+    def launch(self, it, t, force_new=False, action=None, files=None):
         info = it.info
         if info is None:
             return
@@ -1300,10 +1433,11 @@ class Dock(Gtk.Window):
             if running_anywhere or force_new:
                 action = new_window_action(info)
         try:
-            if action:
-                info.launch_action(action, ctx)
-            else:
-                info.launch([], ctx)
+            with quiet_stderr():
+                if action:
+                    info.launch_action(action, ctx)
+                else:
+                    info.launch(files or [], ctx)
         except GLib.Error as e:
             log('launch failed:', it.key, e.message)
             return
@@ -1384,18 +1518,20 @@ class Dock(Gtk.Window):
         self._menu = m
         self.menu_open = True
 
-        rect = Gdk.Rectangle()
         slot = self._slot_of(it) if it else None
         L = self._L or self._layout()
         if slot:
             x0, w = slot
-            rect.x, rect.width = int(x0), max(1, int(w))
-            rect.y = int(self.H - self.margin - self.ind_h - w)
+            lr = (x0, self.H - self.margin - self.ind_h - w, max(1, w), 1)
         else:
-            rect.x, rect.width = int(ev.x), 1
-            rect.y = int(L.pill_y)
-        rect.height = 1
-        m.popup_at_rect(self.get_window(), rect, Gdk.Gravity.NORTH, Gdk.Gravity.SOUTH, ev)
+            lr = (self._to_logical(ev.x, ev.y)[0], L.pill_y, 1, 1)
+        rx, ry, rw, rh = self._map_rect(*lr)
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(rx), int(ry), max(1, int(rw)), max(1, int(rh))
+        anchor, menu_anchor = {'left': (Gdk.Gravity.EAST, Gdk.Gravity.WEST),
+                               'right': (Gdk.Gravity.WEST, Gdk.Gravity.EAST)}.get(
+                                   self.side, (Gdk.Gravity.NORTH, Gdk.Gravity.SOUTH))
+        m.popup_at_rect(self.get_window(), rect, anchor, menu_anchor, ev)
 
     # ----- settings ------------------------------------------------------------------
     def open_settings(self):
@@ -1468,12 +1604,20 @@ class PreviewPopup(Gtk.Window):
         r = self.rect
         if not (self.get_visible() and r):
             return False
-        # include the small gap down to the icons so travelling up doesn't close it
-        return r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3] + 14
+        # include the small gap towards the icons so travelling to it doesn't close it
+        side = self._anchor[3] if self._anchor else 'bottom'
+        x0, y0, x1, y1 = r[0], r[1], r[0] + r[2], r[1] + r[3]
+        if side == 'left':
+            x0 -= 14
+        elif side == 'right':
+            x1 += 14
+        else:
+            y1 += 14
+        return x0 <= x < x1 and y0 <= y < y1
 
-    def show_for(self, item, cx, bottom, mon):
+    def show_for(self, item, ax, ay, mon, side='bottom'):
         self.item = item
-        self._anchor = (cx, bottom, mon)
+        self._anchor = (ax, ay, mon, side)
         self.hover, self.hover_close = -1, False
         self._rebuild_cards(capture=True)
         if not self.cards:
@@ -1553,18 +1697,25 @@ class PreviewPopup(Gtk.Window):
         return (self.TW * k + 2 * self.CARD_PAD, self.TITLE_H + self.TH * k + self.CARD_PAD + 4)
 
     def _place(self):
-        cx, bottom, mon = self._anchor
+        ax, ay, mon, side = self._anchor
         n = len(self.cards)
         self.k = 1.0
         full = 2 * self.PAD + n * (self.TW + 2 * self.CARD_PAD) + (n - 1) * self.GAP
-        avail = mon.width - 24
+        avail = mon.width - 24 if side == 'bottom' else mon.width - 260
         if full > avail:
             self.k = max(0.35, (avail - 2 * self.PAD - (n - 1) * self.GAP - n * 2 * self.CARD_PAD) / (n * self.TW))
         cw, ch = self._card_size()
         W = int(2 * self.PAD + n * cw + (n - 1) * self.GAP)
         H = int(2 * self.PAD + ch)
-        x = int(clamp(cx - W / 2, mon.x + 8, mon.x + mon.width - W - 8))
-        y = int(max(mon.y + 8, bottom - H))
+        if side == 'left':
+            x = int(ax)
+            y = int(clamp(ay - H / 2, mon.y + 8, mon.y + mon.height - H - 8))
+        elif side == 'right':
+            x = int(ax - W)
+            y = int(clamp(ay - H / 2, mon.y + 8, mon.y + mon.height - H - 8))
+        else:
+            x = int(clamp(ax - W / 2, mon.x + 8, mon.x + mon.width - W - 8))
+            y = int(max(mon.y + 8, ay - H))
         self.rect = (x, y, W, H)
         self.resize(W, H)
         self.move(x, y)
