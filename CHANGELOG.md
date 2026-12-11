@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.0 — 2026-12-11
+- **New:** unread counts and progress bars on icons, for apps that publish them (Telegram, Discord and other Electron apps, Chromium downloads, …).
+- **New:** attention alerts. An icon bounces and glows when its app needs you. Optionally, the hidden dock can also peek out.
+- **New:** drag and drop. Drop files on an app's icon to open them with that app. Drop files on the Trash to delete them. Drop an application (`.desktop` file) onto the dock to pin it.
+- **New (optional):** Trash, Show Desktop, separators and folder stacks (a grid of the newest files in a folder such as Downloads). Add them from right-click → *Add to Dock* or from *Settings → Dock Items*.
+- **New (optional):** keyboard shortcuts. Super+1…9, or another modifier you choose, opens or switches to the dock's 1st–9th item. They are off until you enable them in *Settings → Shortcuts*. `wavedock --activate N` does the same from any custom shortcut.
+- **New:** dock on the left or right screen edge, a choice of monitor, and a *hide when a window covers it* mode.
+- **New:** colors follow Mint's light/dark setting, with an optional custom accent color.
+- **New:** a once-a-day check for new versions (one plain request to GitHub; nothing about you is sent). It can be turned off in *Settings → About*.
+- **New:** settings reorganized into tabs.
+- **Fixed:** apps started from the dock no longer write their messages into the dock's log.
+- Automatic tests now run on every change, on GitHub.
+
 ## 1.1.0 — 2026-12-03
 - **Fixed:** the dock could crash at random, usually shortly after a window closed. It kept references to closed windows, which libwnck had already freed. It now tracks windows by their X id.
 - **New:** window previews. Rest the pointer on an icon to see live thumbnails of that app's windows on the current workspace. Click to switch, × to close. Can be turned off, and the delay set, in Settings.

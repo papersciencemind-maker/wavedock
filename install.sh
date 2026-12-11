@@ -52,8 +52,14 @@ if [ "$1" = "--replace-plank" ]; then
     echo "Plank stopped (start it again any time with: plank &)"
 fi
 
+# stop a running copy (and its crash-restart watcher) before starting the new one
 "$BIN/wavedock" --quit 2>/dev/null || true
-sleep 0.5
-nohup "$BIN/wavedock" >/dev/null 2>&1 &
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -f "$SHARE/wavedock.py" >/dev/null || break
+    sleep 0.3
+done
+pkill -f "$SHARE/wavedock.py" 2>/dev/null || true
+sleep 0.3
+setsid -f "$BIN/wavedock" >/dev/null 2>&1 </dev/null
 echo "WaveDock installed and running. Touch the bottom screen edge to reveal it."
 echo "Settings: right-click the dock -> Dock Settings..., or 'WaveDock Settings' in the menu."

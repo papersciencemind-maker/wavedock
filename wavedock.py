@@ -35,7 +35,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkX11, GLib, Gio, GdkPixbuf, Wnck, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
-__version__ = '1.1.0'
+__version__ = '1.2.0'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -58,6 +58,16 @@ DEFAULTS = {
     'zoom': 1.7,             # magnification of the icon under the cursor
     'zoom_range': 2.6,       # wave half-width, in icons
     'show_labels': True,
+    'badges': True,          # unread counts / progress bars sent by apps
+    'attention': True,       # bounce + glow when a window needs attention
+    'attention_reveal': False,  # briefly show the hidden dock when an app needs attention
+    'color_scheme': 'auto',  # auto (follow Mint) | dark | light
+    'accent': '',            # '' = system accent colour, else '#rrggbb'
+    'shortcuts': False,      # <mod>1..9 open/switch to dock items (opt-in)
+    'shortcut_mod': '<Super>',
+    'check_updates': True,   # ask GitHub once a day whether a newer release exists
+    'last_update_check': 0,
+    'notified_version': '',
     'previews': True,        # window thumbnails when resting on an icon
     'preview_delay': 500,    # ms of resting before the preview opens
     'bottom_margin': 6,
@@ -89,6 +99,14 @@ def desktop_info(app_id):
         return Gio.DesktopAppInfo.new(app_id)
     except (TypeError, GLib.Error):
         return None
+
+
+def plug_name(screen, i):
+    """Connector name of monitor i (e.g. 'HDMI-1'); GDK has no non-deprecated way to get it."""
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)
+        return screen.get_monitor_plug_name(i)
 
 
 def rounded_rect(cr, x, y, w, h, r):
@@ -284,12 +302,66 @@ class AppIndex:
         return None
 
 
+class LauncherEntries:
+    """Listens for the com.canonical.Unity.LauncherEntry D-Bus signal that many apps
+    (Telegram, Discord and other Electron apps, Chromium downloads, ...) use to publish an
+    unread count, a progress bar or an 'urgent' flag for their launcher icon."""
+    def __init__(self, on_change):
+        self.on_change = on_change
+        self.state = {}               # desktop id -> {'count','count-visible','progress',...,'sender'}
+        try:
+            self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        except GLib.Error:
+            self.bus = None
+            return
+        self.bus.signal_subscribe(None, 'com.canonical.Unity.LauncherEntry', 'Update', None, None,
+                                  Gio.DBusSignalFlags.NONE, self._on_update)
+        self.bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
+                                  '/org/freedesktop/DBus', None, Gio.DBusSignalFlags.NONE, self._on_owner)
+
+    @staticmethod
+    def app_id(uri):
+        uri = uri or ''
+        if uri.startswith('application://'):
+            uri = uri[len('application://'):]
+        return os.path.basename(uri)
+
+    def _on_update(self, conn, sender, path, iface, signal, params):
+        try:
+            uri, props = params.unpack()
+        except Exception:
+            return
+        aid = self.app_id(uri)
+        if not aid:
+            return
+        st = self.state.setdefault(aid, {})
+        st['sender'] = sender
+        for k in ('count', 'count-visible', 'progress', 'progress-visible', 'urgent'):
+            if k in props:
+                st[k] = props[k]
+        self.on_change(aid)
+
+    def _on_owner(self, conn, sender, path, iface, signal, params):
+        name, old, new = params.unpack()
+        if new == '' and name.startswith(':'):
+            gone = [a for a, st in self.state.items() if st.get('sender') == name]
+            for a in gone:
+                del self.state[a]
+                self.on_change(a)
+
+    def get(self, aid):
+        return self.state.get(aid)
+
+
+SUPERVISED = False      # True in the dock process that runs under the crash-restart supervisor
+
+
 class quiet_stderr:
     """While launching an app, point fd 2 at /dev/null so the app does not inherit
     (and fill up) the dock's own log file."""
     def __enter__(self):
         self.saved = None
-        if os.environ.get('WAVEDOCK_SUPERVISED') == '1':
+        if SUPERVISED:
             try:
                 self.saved = os.dup(2)
                 devnull = os.open(os.devnull, os.O_WRONLY)
@@ -315,10 +387,26 @@ def new_window_action(info):
 
 # --------------------------------------------------------------------------- items & icons
 
+SPECIAL = 'wavedock:'          # prefix of non-app items in the pinned list
+
+
+def special_kind(key):
+    """'wavedock:trash' -> 'trash', 'wavedock:folder:/x' -> 'folder', apps -> 'app'."""
+    if key.startswith(SPECIAL):
+        return key[len(SPECIAL):].split(':', 1)[0]
+    return 'app'
+
+
+def folder_path(key):
+    return key[len(SPECIAL + 'folder:'):]
+
+
 class DockItem:
     def __init__(self, key, info):
         self.key = key
         self.info = info
+        self.kind = special_kind(key)
+        self.trash_count = 0
         self.pinned = False
         # X ids of task windows on the CURRENT workspace, in open order. We deliberately keep
         # ids, never Wnck.Window objects: libwnck frees a window as soon as it closes, and a
@@ -327,6 +415,8 @@ class DockItem:
         self.presence = 0.0         # 0..1 appear/disappear animation
         self.target_presence = 1.0
         self.launch_start = 0.0     # >0 while bouncing
+        self.attention = False      # a window of this app demands attention
+        self.attention_start = 0.0
         self.pressed = False
         self._gicon = None
 
@@ -342,6 +432,14 @@ class DockItem:
 
     @property
     def name(self):
+        if self.kind == 'trash':
+            return 'Trash'
+        if self.kind == 'desktop':
+            return 'Show Desktop'
+        if self.kind == 'separator':
+            return 'Separator'
+        if self.kind == 'folder':
+            return os.path.basename(folder_path(self.key).rstrip('/')) or folder_path(self.key)
         if self.info:
             return self.info.get_display_name() or self.info.get_name()
         wins = self.windows
@@ -351,6 +449,22 @@ class DockItem:
 
     def gicon(self):
         if self._gicon is not None:
+            return self._gicon
+        if self.kind == 'trash':
+            self._gicon = Gio.ThemedIcon.new('user-trash-full' if self.trash_count else 'user-trash')
+            return self._gicon
+        if self.kind == 'desktop':
+            self._gicon = Gio.ThemedIcon.new_from_names(['user-desktop', 'desktop'])
+            return self._gicon
+        if self.kind == 'folder':
+            g = None
+            try:
+                fi = Gio.File.new_for_path(folder_path(self.key)).query_info(
+                    'standard::icon', Gio.FileQueryInfoFlags.NONE, None)
+                g = fi.get_icon()
+            except GLib.Error:
+                pass
+            self._gicon = g or Gio.ThemedIcon.new('folder')
             return self._gicon
         g = self.info.get_icon() if self.info else None
         wins = self.windows
@@ -470,6 +584,7 @@ class Dock(Gtk.Window):
         self.dragging = None
         self.drag_remove = False
         self.dnd_active = False     # something is being dragged over the dock from outside
+        self.drop_item = None       # item under the pointer during a drag-and-drop
         self._menu = None
         self.settings_win = None
 
@@ -478,6 +593,23 @@ class Dock(Gtk.Window):
         self._preview_block = None
         self._preview_leave = None
         self.preview = PreviewPopup(self)
+        self.entries = LauncherEntries(self._on_entry_changed)
+        self.stack = StackPopup(self)
+        self.shortcuts = Shortcuts(self)
+        self._trash_file = Gio.File.new_for_uri('trash:///')
+        self._trash_count = 0
+        try:
+            self._trash_mon = self._trash_file.monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            self._trash_mon.connect('changed', lambda *a: self._update_trash())
+        except GLib.Error:
+            self._trash_mon = None
+        self._update_trash()
+        self._scheme_settings = None
+        src = Gio.SettingsSchemaSource.get_default()
+        if src and src.lookup('org.x.apps.portal', True):
+            self._scheme_settings = Gio.Settings.new('org.x.apps.portal')
+            self._scheme_settings.connect('changed::color-scheme', lambda *a: self._on_theme_changed())
+        Gtk.Settings.get_default().connect('notify::gtk-theme-name', lambda *a: self._on_theme_changed())
 
         self._setup_window()
         self._compute_metrics()
@@ -500,6 +632,7 @@ class Dock(Gtk.Window):
         self._apply_region(force=True)
         if self.cfg.first_run:
             self.peek_until = time.monotonic() + 2.5
+        self.shortcuts.apply()
         GLib.timeout_add(40, self._poll)
         GLib.timeout_add(250, self._check_overlap)
         self.ensure_tick()
@@ -531,6 +664,13 @@ class Dock(Gtk.Window):
         self.connect('motion-notify-event', self._on_motion)
         self.connect('scroll-event', self._on_scroll)
         self.connect('leave-notify-event', lambda *a: self.ensure_tick())
+        # drag & drop: files onto app icons / the Trash, .desktop files onto the dock to pin
+        self.drag_dest_set(0, [Gtk.TargetEntry.new('text/uri-list', 0, 0)],
+                           Gdk.DragAction.COPY | Gdk.DragAction.MOVE | Gdk.DragAction.LINK)
+        self.connect('drag-motion', self._on_drag_motion)
+        self.connect('drag-leave', self._on_drag_leave)
+        self.connect('drag-drop', self._on_drag_drop)
+        self.connect('drag-data-received', self._on_drag_data)
         disp = Gdk.Display.get_default()
         disp.connect('monitor-added', lambda *a: self._place_window())
         disp.connect('monitor-removed', lambda *a: self._place_window())
@@ -556,7 +696,7 @@ class Dock(Gtk.Window):
         if want:
             scr = Gdk.Screen.get_default()
             for i in range(disp.get_n_monitors()):
-                if scr.get_monitor_plug_name(i) == want:
+                if plug_name(scr, i) == want:
                     return disp.get_monitor(i)
         return disp.get_primary_monitor() or disp.get_monitor(0)
 
@@ -742,7 +882,7 @@ class Dock(Gtk.Window):
         for ws_list in groups.values():
             ws_list.sort(key=lambda w: self.win_seq.get(w.get_xid(), 0))
 
-        pinned = [p for p in self.cfg['pinned'] if self.apps.get(p)]
+        pinned = [p for p in self.cfg['pinned'] if self._pin_valid(p)]
         others = sorted((k for k in groups if k not in pinned),
                         key=lambda k: self.app_seq.get(k, 1 << 30))
         desired = pinned + others
@@ -752,12 +892,16 @@ class Dock(Gtk.Window):
         for k in desired:
             it = old.get(k)
             if it is None:
-                info = None if k.startswith('wm:') else self.apps.get(k)
+                info = None if (k.startswith('wm:') or k.startswith(SPECIAL)) else self.apps.get(k)
                 it = DockItem(k, info)
+                if it.kind == 'trash':
+                    it.trash_count = self._trash_count
                 it.presence = 1.0 if instant else 0.0
             it.pinned = k in pinned
-            it.xids = [w.get_xid() for w in groups.get(k, [])]
+            wins = groups.get(k, [])
+            it.xids = [w.get_xid() for w in wins]
             it.target_presence = 1.0
+            self._set_attention(it, any(w.needs_attention() for w in wins))
             if instant:
                 it.presence = 1.0
             if not it.xids and k in self.pending and time.monotonic() - self.pending[k][0] > 15:
@@ -776,16 +920,94 @@ class Dock(Gtk.Window):
         self.queue_draw()
         self.ensure_tick()
 
+    def _pin_valid(self, key):
+        kind = special_kind(key)
+        if kind == 'app':
+            return self.apps.get(key) is not None
+        if kind == 'folder':
+            return os.path.isdir(folder_path(key))
+        return kind in ('trash', 'desktop', 'separator')
+
+    def _update_trash(self):
+        try:
+            fi = self._trash_file.query_info('trash::item-count', Gio.FileQueryInfoFlags.NONE, None)
+            n = fi.get_attribute_uint32('trash::item-count')
+        except GLib.Error:
+            n = 0
+        if (n > 0) != (self._trash_count > 0):
+            self.icons.forget(SPECIAL + 'trash')
+            for it in self.items:
+                if it.kind == 'trash':
+                    it._gicon = None
+        self._trash_count = n
+        for it in self.items:
+            if it.kind == 'trash':
+                it.trash_count = n
+        self.queue_draw()
+
+    # ----- badges & attention -----------------------------------------------------
+    def _on_entry_changed(self, aid):
+        for it in self.items:
+            if it.key == aid:
+                st = self.entries.get(aid) or {}
+                win_attn = any(w.needs_attention() for w in it.windows) if it.xids else False
+                self._set_attention(it, win_attn or bool(st.get('urgent')))
+        self.queue_draw()
+
+    def _set_attention(self, it, on):
+        if not self.cfg['attention']:
+            on = False
+        if on == it.attention:
+            return
+        it.attention = on
+        if on:
+            it.attention_start = time.monotonic()
+            if self.cfg['attention_reveal'] and not self.shown:
+                self.peek_until = time.monotonic() + 3.0
+            self.ensure_tick()
+        self.queue_draw()
+
+    # ----- colours -------------------------------------------------------------------
+    def _on_theme_changed(self):
+        self._dark_cache = None
+        self.queue_draw()
+        if self.preview.get_visible():
+            self.preview.queue_draw()
+
+    def is_dark(self):
+        mode = self.cfg['color_scheme']
+        if mode in ('dark', 'light'):
+            return mode == 'dark'
+        cached = getattr(self, '_dark_cache', None)
+        if cached is not None:
+            return cached
+        dark = None
+        if self._scheme_settings is not None:
+            v = self._scheme_settings.get_string('color-scheme')
+            if v == 'prefer-dark':
+                dark = True
+            elif v == 'prefer-light':
+                dark = False
+        if dark is None:   # judge by the GTK theme's background colour
+            ok, c = self.get_style_context().lookup_color('theme_bg_color')
+            dark = (0.299 * c.red + 0.587 * c.green + 0.114 * c.blue) < 0.5 if ok else True
+        self._dark_cache = dark
+        return dark
+
     def _update_icon_geometry(self):
         """Tell the WM where each app sits so minimise animations fly to its icon."""
         if not self.items or not hasattr(self, 'screen'):
             return
         S, G, P = self.S, self.G, self.pad_x
         live = [it for it in self.items if it.target_presence > 0]
-        total = 2 * P + len(live) * S + max(0, len(live) - 1) * G
+        sizes = [S * (0.4 if it.kind == 'separator' else 1.0) for it in live]
+        total = 2 * P + sum(sizes) + max(0, len(live) - 1) * G
         x = (self.W - total) / 2 + P
         y = self.H - self.margin - self.ind_h - S
-        for it in live:
+        for it, sz in zip(live, sizes):
+            if it.kind == 'separator':
+                x += sz + G
+                continue
             rx, ry, rw, rh = self._map_rect(x, y, S, S)
             for w in it.windows:
                 try:
@@ -807,6 +1029,12 @@ class Dock(Gtk.Window):
             self._place_window()
         elif key in ('position', 'monitor'):
             self._place_window()
+        elif key in ('color_scheme', 'accent'):
+            self._on_theme_changed()
+        elif key == 'attention':
+            self.rebuild()
+        elif key in ('shortcuts', 'shortcut_mod'):
+            self.shortcuts.apply()
         elif key == 'hide_mode':
             self._leave_since = None
             self._check_overlap()
@@ -840,10 +1068,11 @@ class Dock(Gtk.Window):
         x = P
         for i, it in enumerate(items):
             p = it.presence
+            sz = S * (0.4 if it.kind == 'separator' else 1.0) * p
             if i:
                 x += G * p
-            spans.append((x, x + S * p))
-            x += S * p
+            spans.append((x, x + sz))
+            x += sz
         rest_total = x + P
         rest_left = (self.W - rest_total) / 2
 
@@ -939,7 +1168,7 @@ class Dock(Gtk.Window):
         r = self._region_rect
         inside = bool(r and r[0] <= x < r[2] and r[1] <= y <= r[3] and on_monitor)
         inside = inside or (self.shown and at_edge)
-        in_preview = self.preview.contains(px, py)
+        in_preview = self.preview.contains(px, py) or self.stack.contains(px, py)
         if not at_edge:
             self._edge_armed = True
 
@@ -972,6 +1201,7 @@ class Dock(Gtk.Window):
                 self._edge_since = None
 
         changed = was_shown != self.shown
+        self._update_stack(now, x, y, inside, in_preview)
         self._update_preview(now, x, y, self.shown and inside, in_preview)
         if not self.menu_open and not in_preview:     # wave stays frozen while in the preview
             hovering = self.shown and (inside or self.dragging is not None)
@@ -1053,7 +1283,34 @@ class Dock(Gtk.Window):
                 pv.hide_preview()
                 self._preview_leave = None
 
+    def _update_stack(self, now, x, y, inside, in_popup):
+        st = self.stack
+        if not st.get_visible():
+            return
+        if not self.shown or self.menu_open:
+            st.hide_stack()
+            return
+        over_item = inside and self.item_at(x, y) is st.item
+        if in_popup or over_item:
+            self._stack_leave = None
+        elif getattr(self, '_stack_leave', None) is None:
+            self._stack_leave = now
+        elif now - self._stack_leave > 0.6:
+            st.hide_stack()
+            self._stack_leave = None
+
+    def _popup_anchor(self, it):
+        slot = self._slot_of(it)
+        if not slot:
+            return None
+        x0, w = slot
+        base = self.H - self.margin - self.ind_h
+        ax, ay = self._map_pt(x0 + w / 2, base - self.max_icon - 10)
+        return self.win_x + ax, self.win_y + ay
+
     def _show_preview(self, it):
+        if self.stack.get_visible():
+            return
         slot = self._slot_of(it)
         if not slot:
             return
@@ -1099,6 +1356,8 @@ class Dock(Gtk.Window):
                 if now - it.launch_start > 5:
                     it.launch_start = 0.0
                 busy = True
+            if it.attention and now - it.attention_start < 6.0:
+                busy = True
         if dead:
             self.items = [it for it in self.items if not (it.target_presence == 0 and it.presence <= 0.01)]
         if self.dragging is not None:
@@ -1114,6 +1373,11 @@ class Dock(Gtk.Window):
 
     # ----- drawing ---------------------------------------------------------------
     def _accent(self):
+        custom = self.cfg['accent']
+        if custom:
+            rgba = Gdk.RGBA()
+            if rgba.parse(custom):
+                return (rgba.red, rgba.green, rgba.blue)
         ok, c = self.get_style_context().lookup_color('theme_selected_bg_color')
         return (c.red, c.green, c.blue) if ok else (0.37, 0.62, 0.95)
 
@@ -1149,10 +1413,25 @@ class Dock(Gtk.Window):
             if it.launch_start:
                 ph = (now - it.launch_start) / 0.62
                 bounce = abs(math.sin(ph * math.pi)) * S * 0.32 * max(0.0, 1 - (now - it.launch_start) / 5)
+            if it.attention:
+                el = now - it.attention_start
+                if el < 1.9:                                  # three quick bounces
+                    bounce = max(bounce, abs(math.sin(el / 0.63 * math.pi)) * S * 0.4 * (1 - el / 2.2))
+                pulse = 0.5 + 0.5 * math.cos(el * 2 * math.pi / 1.6) if el < 6.0 else 1.0
+                self._draw_glow(cr, x0, base - w - bounce, w, accent, (0.30 + 0.30 * pulse) * it.presence)
+            if it is self.drop_item:
+                self._draw_glow(cr, x0, base - w - bounce, w, accent, 0.55)
             alpha = clamp(it.presence, 0, 1)
             if it is self.dragging and self.drag_remove:
                 alpha *= 0.35
+            if it.kind == 'separator':
+                self._draw_separator(cr, x0 + w / 2, base, alpha)
+                continue
             self._draw_icon(cr, it, x0, base - w - bounce, w, scale, alpha, 0.38 if it.pressed else 0.0)
+            if self.cfg['badges'] and it.kind == 'app':
+                self._draw_badges(cr, it, x0, base - w - bounce, w, accent, alpha)
+            if it.kind == 'trash' and it.trash_count:
+                pass   # the full-trash icon already tells the story
             wins = it.windows if it.xids else []
             if wins and it.target_presence > 0:
                 focused = any(win.get_xid() == active_xid and not win.is_minimized() for win in wins)
@@ -1185,7 +1464,11 @@ class Dock(Gtk.Window):
                 cr.set_source_rgba(0, 0, 0, 0.028)
                 cr.fill()
             rounded_rect(cr, x, y, w, h, r)
-            cr.set_source_rgba(0.145, 0.153, 0.172, 0.97)
+            dark = self.is_dark()
+            if dark:
+                cr.set_source_rgba(0.145, 0.153, 0.172, 0.97)
+            else:
+                cr.set_source_rgba(0.93, 0.93, 0.945, 0.97)
             cr.fill_preserve()
             g = sheen()
             g.add_color_stop_rgba(0, 1, 1, 1, 0.06)
@@ -1193,7 +1476,7 @@ class Dock(Gtk.Window):
             cr.set_source(g)
             cr.fill()
             rounded_rect(cr, x + 0.5, y + 0.5, w - 1, h - 1, r)
-            cr.set_source_rgba(1, 1, 1, 0.07)
+            cr.set_source_rgba(*((1, 1, 1, 0.07) if dark else (0, 0, 0, 0.12)))
             cr.set_line_width(1)
             cr.stroke()
         else:                                              # translucent (frosted look)
@@ -1202,7 +1485,11 @@ class Dock(Gtk.Window):
                 cr.set_source_rgba(0, 0, 0, 0.022)
                 cr.fill()
             rounded_rect(cr, x, y, w, h, r)
-            cr.set_source_rgba(0.13, 0.14, 0.17, 0.42)
+            dark = self.is_dark()
+            if dark:
+                cr.set_source_rgba(0.13, 0.14, 0.17, 0.42)
+            else:
+                cr.set_source_rgba(0.97, 0.97, 0.98, 0.55)
             cr.fill_preserve()
             g = sheen()
             g.add_color_stop_rgba(0, 1, 1, 1, 0.16)
@@ -1211,7 +1498,7 @@ class Dock(Gtk.Window):
             cr.set_source(g)
             cr.fill()
             rounded_rect(cr, x + 0.5, y + 0.5, w - 1, h - 1, r)
-            cr.set_source_rgba(1, 1, 1, 0.24)
+            cr.set_source_rgba(*((1, 1, 1, 0.24) if dark else (0, 0, 0, 0.14)))
             cr.set_line_width(1)
             cr.stroke()
 
@@ -1246,6 +1533,66 @@ class Dock(Gtk.Window):
             cr.mask_surface(surf, 0, 0)
         cr.restore()
 
+    def _draw_glow(self, cr, x, y, size, accent, alpha):
+        rx, ry, rw, rh = self._map_rect(x, y, size, size)
+        cx, cy = rx + rw / 2, ry + rh / 2
+        g = cairo.RadialGradient(cx, cy, size * 0.15, cx, cy, size * 0.75)
+        g.add_color_stop_rgba(0, *accent, alpha)
+        g.add_color_stop_rgba(1, *accent, 0)
+        cr.set_source(g)
+        cr.arc(cx, cy, size * 0.75, 0, 2 * math.pi)
+        cr.fill()
+
+    def _draw_separator(self, cr, cx, base, alpha):
+        S = self.S
+        x, y, w, h = self._map_rect(cx - 0.75, base - S * 0.85, 1.5, S * 0.7)
+        rounded_rect(cr, x, y, w, h, min(w, h) / 2)
+        if self.cfg['theme'] == 'transparent':
+            cr.set_source_rgba(1, 1, 1, 0.55 * alpha)
+        elif self.is_dark():
+            cr.set_source_rgba(1, 1, 1, 0.28 * alpha)
+        else:
+            cr.set_source_rgba(0, 0, 0, 0.25 * alpha)
+        cr.fill()
+
+    def _draw_badges(self, cr, it, x, y, size, accent, alpha):
+        st = self.entries.get(it.key)
+        if not st:
+            return
+        ix, iy, iw, ih = self._map_rect(x, y, size, size)
+        k = size / 48.0
+        if st.get('progress-visible'):
+            p = clamp(float(st.get('progress', 0.0)), 0.0, 1.0)
+            bw, bh = iw * 0.78, max(4.0, 6 * k)
+            bx, by = ix + (iw - bw) / 2, iy + ih - bh - 3 * k
+            rounded_rect(cr, bx - 1, by - 1, bw + 2, bh + 2, (bh + 2) / 2)
+            cr.set_source_rgba(0, 0, 0, 0.6 * alpha)
+            cr.fill()
+            if p > 0:
+                rounded_rect(cr, bx, by, max(bh, bw * p), bh, bh / 2)
+                cr.set_source_rgba(*accent, alpha)
+                cr.fill()
+        count = int(st.get('count', 0) or 0)
+        if st.get('count-visible') and count > 0:
+            text = str(count) if count < 1000 else '999+'
+            layout = self.create_pango_layout(text)
+            fd = Pango.FontDescription.from_string('Sans Bold')
+            fd.set_absolute_size(max(8, 11 * k) * Pango.SCALE)
+            layout.set_font_description(fd)
+            tw, th = layout.get_pixel_size()
+            bh = th + 4 * k
+            bw = max(bh, tw + 9 * k)
+            bx, by = ix + iw - bw * 0.8, iy - bh * 0.2
+            rounded_rect(cr, bx, by, bw, bh, bh / 2)
+            cr.set_source_rgba(0.91, 0.22, 0.24, alpha)
+            cr.fill_preserve()
+            cr.set_source_rgba(1, 1, 1, 0.9 * alpha)
+            cr.set_line_width(max(1.0, 1.4 * k))
+            cr.stroke()
+            cr.move_to(bx + (bw - tw) / 2, by + (bh - th) / 2)
+            cr.set_source_rgba(1, 1, 1, alpha)
+            PangoCairo.show_layout(cr, layout)
+
     def _draw_indicator(self, cr, cx, cy, n, focused, accent, halo, alpha):
         r = max(2.0, self.S / 22)
         if focused:
@@ -1255,7 +1602,7 @@ class Dock(Gtk.Window):
             k = min(n, 3)
             sp = r * 3.2
             shapes = [(cx + (i - (k - 1) / 2) * sp - r, cy - r, 2 * r, 2 * r) for i in range(k)]
-            color = (1, 1, 1, 0.9)
+            color = (1, 1, 1, 0.9) if (halo or self.is_dark()) else (0.15, 0.15, 0.18, 0.85)
         shapes = [self._map_rect(*sh) for sh in shapes]
         if halo:   # keep indicators readable over any wallpaper without a background
             for x, y, w, h in shapes:
@@ -1283,14 +1630,15 @@ class Dock(Gtk.Window):
         else:
             bx, by = clamp(ax - bw / 2, 4, self.W - bw - 4), max(2, ay - bh)
         cr.save()
+        dark = self.is_dark()
         rounded_rect(cr, bx, by, bw, bh, bh / 2)
-        cr.set_source_rgba(0.09, 0.09, 0.11, 0.86 * alpha)
+        cr.set_source_rgba(*((0.09, 0.09, 0.11) if dark else (0.98, 0.98, 0.99)), (0.86 if dark else 0.94) * alpha)
         cr.fill_preserve()
-        cr.set_source_rgba(1, 1, 1, 0.12 * alpha)
+        cr.set_source_rgba(*((1, 1, 1) if dark else (0, 0, 0)), 0.12 * alpha)
         cr.set_line_width(1)
         cr.stroke()
         cr.move_to(round(bx + 11), round(by + 5))
-        cr.set_source_rgba(1, 1, 1, alpha)
+        cr.set_source_rgba(*((1, 1, 1) if dark else (0.1, 0.1, 0.12)), alpha)
         PangoCairo.show_layout(cr, layout)
         cr.restore()
 
@@ -1330,6 +1678,8 @@ class Dock(Gtk.Window):
             return True
         lx, ly = self._to_logical(ev.x, ev.y)
         it = self.item_at(lx, ly)
+        if self.stack.get_visible() and it is not self.stack.item:
+            self.stack.hide_stack()
         self.preview.hide_preview()
         self._preview_block = it.key if it else None
         self.press_item = it
@@ -1394,8 +1744,98 @@ class Dock(Gtk.Window):
             nxt.activate(t)
         return True
 
+    # ----- drag & drop from other apps ------------------------------------------------
+    def _on_drag_motion(self, w, ctx, x, y, t):
+        self.dnd_active = True
+        self._dnd_leave_id = 0
+        lx, ly = self._to_logical(x, y)
+        self.cursor_target = lx
+        if self.cursor_x is None or self.hover < 0.05:
+            self.cursor_x = lx
+        self.hover_target = 1.0
+        it = self.item_at(lx, ly)
+        if it is not None and not (it.kind == 'trash' or (it.kind == 'app' and it.info is not None)):
+            it = None
+        if it is not self.drop_item:
+            self.drop_item = it
+            self.queue_draw()
+        action = Gdk.DragAction.MOVE if (it is not None and it.kind == 'trash') else Gdk.DragAction.COPY
+        Gdk.drag_status(ctx, action, t)
+        self.ensure_tick()
+        return True
+
+    def _on_drag_leave(self, w, ctx, t):
+        # 'leave' also fires right before a drop, so clear the state a moment later
+        def clear():
+            self.dnd_active = False
+            self.drop_item = None
+            self.queue_draw()
+            self.ensure_tick()
+            return False
+        GLib.timeout_add(150, clear)
+
+    def _on_drag_drop(self, w, ctx, x, y, t):
+        target = w.drag_dest_find_target(ctx, None)
+        if target is None:
+            return False
+        self._drop_pos = self._to_logical(x, y)
+        w.drag_get_data(ctx, target, t)
+        return True
+
+    def _on_drag_data(self, w, ctx, x, y, data, info, t):
+        uris = [u for u in (data.get_uris() or []) if u]
+        lx, ly = getattr(self, '_drop_pos', self._to_logical(x, y))
+        ok = self.handle_drop(uris, lx, ly, t)
+        Gtk.drag_finish(ctx, ok, False, t)
+        self.drop_item = None
+        self.queue_draw()
+
+    def handle_drop(self, uris, lx, ly, t=0):
+        """What dropping these URIs at logical (lx, ly) does. Returns True if handled."""
+        if not uris:
+            return False
+        it = self.item_at(lx, ly)
+        desktops = [u for u in uris if u.endswith('.desktop')]
+        if it is not None and it.kind == 'trash':
+            for u in uris:
+                try:
+                    Gio.File.new_for_uri(u).trash(None)
+                except GLib.Error as e:
+                    log('could not move to trash:', u, e.message)
+            self._update_trash()
+            return True
+        if desktops and len(desktops) == len(uris) and (it is None or it.kind != 'app'
+                                                        or not it.info or it.pinned):
+            # pin the dropped applications where they were dropped
+            L = self._L or self._layout()
+            pinned_centers = [x0 + w / 2 for o, x0, w in L.slots if o.pinned and o.target_presence > 0]
+            index = sum(1 for c in pinned_centers if c < lx)
+            done = False
+            for u in desktops:
+                path = Gio.File.new_for_uri(u).get_path() or ''
+                aid = os.path.basename(path)
+                info = self.apps.get(aid) if aid else None
+                if info is None and path:
+                    try:
+                        info = Gio.DesktopAppInfo.new_from_filename(path)
+                    except TypeError:
+                        info = None
+                if info is None or not info.get_id():
+                    continue
+                self.add_pinned(info.get_id(), index)
+                index += 1
+                done = True
+            return done
+        if it is not None and it.kind == 'app' and it.info is not None:
+            self.launch(it, t, files=uris)
+            return True
+        return False
+
     # ----- actions ------------------------------------------------------------------
     def activate_item(self, it, t):
+        if it.kind != 'app':
+            self._activate_special(it, t)
+            return
         wins = list(it.windows)                       # current workspace only
         if not wins:
             self.launch(it, t)                        # never jump to another workspace
@@ -1428,7 +1868,7 @@ class Dock(Gtk.Window):
             ctx.set_desktop(ws.get_number())
         if info.get_icon():
             ctx.set_icon(info.get_icon())
-        if action is None:
+        if action is None and not files:
             running_anywhere = any(self.win_key.get(w.get_xid()) == it.key for w in self.screen.get_windows())
             if running_anywhere or force_new:
                 action = new_window_action(info)
@@ -1436,14 +1876,82 @@ class Dock(Gtk.Window):
             with quiet_stderr():
                 if action:
                     info.launch_action(action, ctx)
+                elif files:
+                    info.launch_uris(files, ctx)
                 else:
-                    info.launch(files or [], ctx)
+                    info.launch([], ctx)
         except GLib.Error as e:
             log('launch failed:', it.key, e.message)
             return
         self.pending[it.key] = (time.monotonic(), ws.get_number() if ws is not None else None)
         it.launch_start = time.monotonic()
         self.ensure_tick()
+
+    def _activate_special(self, it, t):
+        t = t or self._ts()
+        if it.kind == 'trash':
+            self.open_uri('trash:///', t)
+        elif it.kind == 'desktop':
+            self.screen.toggle_showing_desktop(not self.screen.get_showing_desktop())
+        elif it.kind == 'folder':
+            a = self._popup_anchor(it)
+            if a:
+                self.preview.hide_preview()
+                self.stack.toggle_for(it, a[0], a[1], self.mon, self.side)
+
+    def open_uri(self, uri, t=None):
+        ctx = Gdk.Display.get_default().get_app_launch_context()
+        ctx.set_timestamp(t or self._ts())
+        ws = self.screen.get_active_workspace()
+        if ws is not None:
+            ctx.set_desktop(ws.get_number())
+        try:
+            with quiet_stderr():
+                Gio.AppInfo.launch_default_for_uri(uri, ctx)
+        except GLib.Error as e:
+            log('could not open', uri, e.message)
+
+    def empty_trash(self):
+        dlg = Gtk.MessageDialog(message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.NONE,
+                                text='Empty all items from the Trash?')
+        dlg.format_secondary_text(f'{self._trash_count} item(s) will be permanently deleted. '
+                                  'This cannot be undone.')
+        dlg.add_button('Cancel', Gtk.ResponseType.CANCEL)
+        btn = dlg.add_button('Empty Trash', Gtk.ResponseType.OK)
+        btn.get_style_context().add_class('destructive-action')
+        dlg.set_keep_above(True)
+        dlg.set_position(Gtk.WindowPosition.CENTER)
+        resp = dlg.run()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.OK:
+            return
+        import threading
+
+        def work():
+            try:
+                en = self._trash_file.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, None)
+                for fi in en:
+                    try:
+                        self._trash_file.get_child(fi.get_name()).delete(None)
+                    except GLib.Error as e:
+                        log('could not delete from trash:', fi.get_name(), e.message)
+            except GLib.Error as e:
+                log('could not empty trash:', e.message)
+            GLib.idle_add(lambda: (self._update_trash(), False)[1])
+        threading.Thread(target=work, daemon=True).start()
+
+    def add_pinned(self, key, index=None):
+        pinned = [p for p in self.cfg['pinned'] if p != key]
+        if index is None or index > len(pinned):
+            index = len(pinned)
+        pinned.insert(index, key)
+        self.cfg.set('pinned', pinned)
+
+    def new_separator_key(self):
+        n = 1
+        while f'{SPECIAL}separator:{n}' in self.cfg['pinned']:
+            n += 1
+        return f'{SPECIAL}separator:{n}'
 
     def activate_xid(self, xid, t=None):
         w = Wnck.Window.get(xid)
@@ -1483,7 +1991,20 @@ class Dock(Gtk.Window):
         def sep():
             m.append(Gtk.SeparatorMenuItem())
 
-        if it is not None:
+        if it is not None and it.kind != 'app':
+            if it.kind == 'trash':
+                add('Open Trash', lambda: self.open_uri('trash:///'))
+                add('Empty Trash…', self.empty_trash, sensitive=self._trash_count > 0)
+                sep()
+            elif it.kind == 'folder':
+                add('Open Folder', lambda: self.open_uri(Gio.File.new_for_path(folder_path(it.key)).get_uri()))
+                sep()
+            elif it.kind == 'desktop':
+                add('Show Desktop', lambda: self._activate_special(it, self._ts()))
+                sep()
+            add('Remove from Dock', lambda: self.cfg.set('pinned', [p for p in self.cfg['pinned'] if p != it.key]))
+            sep()
+        elif it is not None:
             wins = it.windows
             if len(wins) > 1:
                 for w in wins:
@@ -1504,6 +2025,23 @@ class Dock(Gtk.Window):
             if wins:
                 n = len(wins)
                 add('Close Window' if n == 1 else f'Close All {n} Windows', lambda: self.close_windows(it))
+            sep()
+        if it is None:
+            sub = Gtk.Menu()
+            have = set(self.cfg['pinned'])
+            for label, fn, ok in (
+                    ('Application…', lambda: self.open_settings('items', add_app=True), True),
+                    ('Trash', lambda: self.add_pinned(SPECIAL + 'trash'), SPECIAL + 'trash' not in have),
+                    ('Show Desktop', lambda: self.add_pinned(SPECIAL + 'desktop'), SPECIAL + 'desktop' not in have),
+                    ('Separator', lambda: self.add_pinned(self.new_separator_key()), True),
+                    ('Folder…', lambda: self.open_settings('items', add_folder=True), True)):
+                mi = Gtk.MenuItem.new_with_label(label)
+                mi.set_sensitive(ok)
+                mi.connect('activate', lambda w, fn=fn: fn())
+                sub.append(mi)
+            top = Gtk.MenuItem.new_with_label('Add to Dock')
+            top.set_submenu(sub)
+            m.append(top)
             sep()
         add('Dock Settings…', self.open_settings)
         if it is None:
@@ -1534,7 +2072,18 @@ class Dock(Gtk.Window):
         m.popup_at_rect(self.get_window(), rect, anchor, menu_anchor, ev)
 
     # ----- settings ------------------------------------------------------------------
-    def open_settings(self):
+    def activate_nth(self, n, t=0):
+        """Keyboard shortcut / --activate N: act like a click on the n-th item (1-based)."""
+        items = [it for it in self.items if it.target_presence > 0 and it.kind != 'separator']
+        if not 1 <= n <= len(items):
+            return
+        self.press_active_xid = self._active_xid()
+        if self.cfg['hide_mode'] != 'never' and not self.shown:
+            self.peek_until = time.monotonic() + 0.9      # flash the dock as feedback
+            self.ensure_tick()
+        self.activate_item(items[n - 1], t or self._ts())
+
+    def open_settings(self, page=None, add_app=False, add_folder=False):
         if self.settings_win is None:
             self.settings_win = SettingsWindow(self)
             self.force_show += 1
@@ -1546,6 +2095,12 @@ class Dock(Gtk.Window):
                 self.ensure_tick()
             self.settings_win.connect('destroy', gone)
         self.settings_win.present()
+        if page:
+            self.settings_win.show_page(page)
+        if add_app:
+            GLib.idle_add(lambda: (self.settings_win and self.settings_win._pick_app(), False)[1])
+        if add_folder:
+            GLib.idle_add(lambda: (self.settings_win and self.settings_win._pick_folder(), False)[1])
         self.ensure_tick()
 
 
@@ -1771,10 +2326,12 @@ class PreviewPopup(Gtk.Window):
         if not self.cards or not self.rect:
             return False
         W, H = self.rect[2], self.rect[3]
+        dark = self.dock.is_dark()
+        fg = (1, 1, 1) if dark else (0.1, 0.1, 0.12)
         rounded_rect(cr, 0.5, 0.5, W - 1, H - 1, 14)
-        cr.set_source_rgba(0.105, 0.11, 0.125, 0.95)
+        cr.set_source_rgba(*((0.105, 0.11, 0.125, 0.95) if dark else (0.97, 0.97, 0.98, 0.97)))
         cr.fill_preserve()
-        cr.set_source_rgba(1, 1, 1, 0.10)
+        cr.set_source_rgba(*fg, 0.10 if dark else 0.14)
         cr.set_line_width(1)
         cr.stroke()
 
@@ -1789,7 +2346,7 @@ class PreviewPopup(Gtk.Window):
             hov = i == self.hover
             if hov:
                 rounded_rect(cr, x0, y0, cw, ch, 10)
-                cr.set_source_rgba(1, 1, 1, 0.09)
+                cr.set_source_rgba(*fg, 0.09 if dark else 0.07)
                 cr.fill()
             # title
             layout = self.create_pango_layout(c['title'])
@@ -1797,7 +2354,7 @@ class PreviewPopup(Gtk.Window):
             layout.set_width(int((cw - 2 * self.CARD_PAD - (22 if hov else 0)) * Pango.SCALE))
             layout.set_ellipsize(Pango.EllipsizeMode.END)
             cr.move_to(x0 + self.CARD_PAD, y0 + 5)
-            cr.set_source_rgba(1, 1, 1, 0.92)
+            cr.set_source_rgba(*fg, 0.92)
             PangoCairo.show_layout(cr, layout)
             # thumbnail
             bx, by = x0 + self.CARD_PAD, y0 + self.TITLE_H
@@ -1822,7 +2379,7 @@ class PreviewPopup(Gtk.Window):
                 cr.stroke()
             else:                       # minimized and never seen: show the app icon
                 rounded_rect(cr, bx, by, tw, th, 6)
-                cr.set_source_rgba(1, 1, 1, 0.05)
+                cr.set_source_rgba(*fg, 0.05)
                 cr.fill()
                 size = int(min(64, th * 0.55))
                 ent = self.dock.icons.get(self.item, size, scale) if self.item else None
@@ -1850,9 +2407,12 @@ class PreviewPopup(Gtk.Window):
             if hov:                     # close button
                 bx2, by2 = x0 + cw - 15, y0 + 13
                 cr.arc(bx2, by2, 9, 0, 2 * math.pi)
-                cr.set_source_rgba(0.9, 0.3, 0.3, 0.95) if self.hover_close else cr.set_source_rgba(1, 1, 1, 0.16)
+                if self.hover_close:
+                    cr.set_source_rgba(0.9, 0.3, 0.3, 0.95)
+                else:
+                    cr.set_source_rgba(*fg, 0.16)
                 cr.fill()
-                cr.set_source_rgba(1, 1, 1, 0.95)
+                cr.set_source_rgba(*((1, 1, 1) if (dark or self.hover_close) else fg), 0.95)
                 cr.set_line_width(1.6)
                 d = 3.6
                 cr.move_to(bx2 - d, by2 - d)
@@ -1861,6 +2421,374 @@ class PreviewPopup(Gtk.Window):
                 cr.line_to(bx2 - d, by2 + d)
                 cr.stroke()
         return False
+
+
+# --------------------------------------------------------------------------- folder stacks
+
+class StackPopup(Gtk.Window):
+    """Grid of the most recent files in a pinned folder (like a macOS stack)."""
+    COLS, CELL_W, CELL_H, ICON, PAD, HEADER, FOOTER, MAXN = 5, 100, 96, 48, 12, 34, 36, 20
+
+    def __init__(self, dock):
+        super().__init__(type=Gtk.WindowType.POPUP)
+        self.dock = dock
+        self.set_app_paintable(True)
+        vis = self.get_screen().get_rgba_visual()
+        if vis:
+            self.set_visual(vis)
+        self.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK |
+                        Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.connect('draw', self._draw)
+        self.connect('motion-notify-event', self._motion)
+        self.connect('button-press-event', lambda *a: True)
+        self.connect('button-release-event', self._release)
+        self.connect('leave-notify-event', lambda *a: (setattr(self, 'hover', -1), self.queue_draw(), True)[2])
+        self.item = None
+        self.entries = []
+        self.hover = -1             # cell index, or -2 for the "Open in Files" footer
+        self.rect = None
+        self._anchor = None
+
+    def contains(self, x, y):
+        r = self.rect
+        if not (self.get_visible() and r):
+            return False
+        side = self._anchor[3] if self._anchor else 'bottom'
+        x0, y0, x1, y1 = r[0], r[1], r[0] + r[2], r[1] + r[3]
+        if side == 'left':
+            x0 -= 14
+        elif side == 'right':
+            x1 += 14
+        else:
+            y1 += 14
+        return x0 <= x < x1 and y0 <= y < y1
+
+    def toggle_for(self, item, ax, ay, mon, side):
+        if self.get_visible() and self.item is item:
+            self.hide_stack()
+        else:
+            self.show_for(item, ax, ay, mon, side)
+
+    def hide_stack(self):
+        self.item = None
+        self.entries = []
+        self.rect = None
+        self.hover = -1
+        if self.get_visible():
+            self.hide()
+
+    def show_for(self, item, ax, ay, mon, side):
+        self.item = item
+        self._anchor = (ax, ay, mon, side)
+        self.entries = self._load(folder_path(item.key))
+        self._place()
+        self.show()
+        self.queue_draw()
+
+    def _load(self, path):
+        scale = self.get_scale_factor()
+        theme = Gtk.IconTheme.get_default()
+        out = []
+        try:
+            en = Gio.File.new_for_path(path).enumerate_children(
+                'standard::name,standard::display-name,standard::icon,standard::is-hidden,'
+                'standard::is-backup,time::modified,thumbnail::path', Gio.FileQueryInfoFlags.NONE, None)
+            infos = [fi for fi in en if not fi.get_is_hidden() and not fi.get_is_backup()]
+        except GLib.Error as e:
+            log('cannot read folder', path, e.message)
+            infos = []
+        infos.sort(key=lambda fi: fi.get_attribute_uint64('time::modified'), reverse=True)
+        for fi in infos[:self.MAXN]:
+            pb = None
+            thumb = fi.get_attribute_byte_string('thumbnail::path')
+            if thumb:
+                try:
+                    pb = GdkPixbuf.Pixbuf.new_from_file_at_size(thumb, self.ICON * scale, self.ICON * scale)
+                except GLib.Error:
+                    pb = None
+            if pb is None and fi.get_icon() is not None:
+                ii = theme.lookup_by_gicon_for_scale(fi.get_icon(), self.ICON, scale, Gtk.IconLookupFlags.FORCE_SIZE)
+                try:
+                    pb = ii.load_icon() if ii else None
+                except GLib.Error:
+                    pb = None
+            out.append({'uri': Gio.File.new_for_path(os.path.join(path, fi.get_name())).get_uri(),
+                        'name': fi.get_display_name(), 'pixbuf': pb})
+        return out
+
+    def _grid(self):
+        n = max(1, len(self.entries))
+        cols = min(self.COLS, n)
+        rows = (n + cols - 1) // cols
+        return cols, rows
+
+    def _place(self):
+        ax, ay, mon, side = self._anchor
+        cols, rows = self._grid()
+        W = 2 * self.PAD + cols * self.CELL_W
+        W = max(W, 260)
+        H = 2 * self.PAD + self.HEADER + rows * self.CELL_H + self.FOOTER
+        if not self.entries:
+            H = 2 * self.PAD + self.HEADER + 50 + self.FOOTER
+        if side == 'left':
+            x, y = ax, clamp(ay - H / 2, mon.y + 8, mon.y + mon.height - H - 8)
+        elif side == 'right':
+            x, y = ax - W, clamp(ay - H / 2, mon.y + 8, mon.y + mon.height - H - 8)
+        else:
+            x, y = clamp(ax - W / 2, mon.x + 8, mon.x + mon.width - W - 8), max(mon.y + 8, ay - H)
+        self.rect = (int(x), int(y), int(W), int(H))
+        self.resize(int(W), int(H))
+        self.move(int(x), int(y))
+
+    def _cell_origin(self, i):
+        cols, _ = self._grid()
+        W = self.rect[2]
+        gx = (W - cols * self.CELL_W) / 2
+        return gx + (i % cols) * self.CELL_W, self.PAD + self.HEADER + (i // cols) * self.CELL_H
+
+    def _hit(self, x, y):
+        if not self.rect:
+            return -1
+        if y >= self.rect[3] - self.PAD - self.FOOTER + 4:
+            return -2
+        for i in range(len(self.entries)):
+            cx, cy = self._cell_origin(i)
+            if cx <= x < cx + self.CELL_W and cy <= y < cy + self.CELL_H:
+                return i
+        return -1
+
+    def _motion(self, w, ev):
+        h = self._hit(ev.x, ev.y)
+        if h != self.hover:
+            self.hover = h
+            self.queue_draw()
+        return True
+
+    def _release(self, w, ev):
+        h = self._hit(ev.x, ev.y)
+        item = self.item
+        if h == -2 and item:
+            self.hide_stack()
+            self.dock.open_uri(Gio.File.new_for_path(folder_path(item.key)).get_uri(), ev.time)
+        elif h >= 0:
+            uri = self.entries[h]['uri']
+            self.hide_stack()
+            self.dock.open_uri(uri, ev.time)
+        return True
+
+    def _draw(self, w, cr):
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        if not self.rect or not self.item:
+            return False
+        W, H = self.rect[2], self.rect[3]
+        dark = self.dock.is_dark()
+        fg = (1, 1, 1) if dark else (0.1, 0.1, 0.12)
+        rounded_rect(cr, 0.5, 0.5, W - 1, H - 1, 14)
+        cr.set_source_rgba(*((0.105, 0.11, 0.125, 0.96) if dark else (0.97, 0.97, 0.98, 0.97)))
+        cr.fill_preserve()
+        cr.set_source_rgba(*fg, 0.12)
+        cr.set_line_width(1)
+        cr.stroke()
+        font = Gtk.Settings.get_default().props.gtk_font_name or 'Sans 10'
+        title = self.create_pango_layout(self.item.name)
+        fd = Pango.FontDescription.from_string(font)
+        fd.set_weight(Pango.Weight.BOLD)
+        title.set_font_description(fd)
+        title.set_width(int((W - 2 * self.PAD) * Pango.SCALE))
+        title.set_ellipsize(Pango.EllipsizeMode.END)
+        cr.move_to(self.PAD + 4, self.PAD + 4)
+        cr.set_source_rgba(*fg, 0.95)
+        PangoCairo.show_layout(cr, title)
+        small = Pango.FontDescription.from_string(font)
+        small.set_size(int(small.get_size() * 0.9))
+        scale = self.get_scale_factor()
+        if not self.entries:
+            empty = self.create_pango_layout('This folder is empty')
+            empty.set_font_description(small)
+            ew, eh = empty.get_pixel_size()
+            cr.move_to((W - ew) / 2, self.PAD + self.HEADER + 14)
+            cr.set_source_rgba(*fg, 0.6)
+            PangoCairo.show_layout(cr, empty)
+        for i, e in enumerate(self.entries):
+            cx, cy = self._cell_origin(i)
+            if i == self.hover:
+                rounded_rect(cr, cx + 3, cy, self.CELL_W - 6, self.CELL_H - 4, 10)
+                cr.set_source_rgba(*fg, 0.10)
+                cr.fill()
+            pb = e['pixbuf']
+            if pb is not None:
+                pw, ph = pb.get_width() / scale, pb.get_height() / scale
+                cr.save()
+                cr.translate(cx + (self.CELL_W - pw) / 2, cy + 6 + (self.ICON - ph) / 2)
+                cr.scale(1 / scale, 1 / scale)
+                Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+                cr.paint()
+                cr.restore()
+            lay = self.create_pango_layout(e['name'])
+            lay.set_font_description(small)
+            lay.set_width(int((self.CELL_W - 10) * Pango.SCALE))
+            lay.set_wrap(Pango.WrapMode.WORD_CHAR)
+            lay.set_ellipsize(Pango.EllipsizeMode.END)
+            lay.set_height(-2)
+            lay.set_alignment(Pango.Alignment.CENTER)
+            cr.move_to(cx + 5, cy + self.ICON + 12)
+            cr.set_source_rgba(*fg, 0.9)
+            PangoCairo.show_layout(cr, lay)
+        # footer
+        fy = H - self.PAD - self.FOOTER + 6
+        if self.hover == -2:
+            rounded_rect(cr, self.PAD, fy, W - 2 * self.PAD, self.FOOTER - 6, 8)
+            cr.set_source_rgba(*fg, 0.10)
+            cr.fill()
+        foot = self.create_pango_layout('Open in Files  ›')
+        foot.set_font_description(small)
+        fw, fh = foot.get_pixel_size()
+        cr.move_to((W - fw) / 2, fy + (self.FOOTER - 6 - fh) / 2)
+        cr.set_source_rgba(*self.dock._accent(), 1.0)
+        PangoCairo.show_layout(cr, foot)
+        return False
+
+
+# --------------------------------------------------------------------------- shortcuts
+
+SHORTCUT_MODS = [('<Super>', 'Super'), ('<Super><Alt>', 'Super + Alt'),
+                 ('<Primary><Alt>', 'Ctrl + Alt'), ('<Primary><Super>', 'Ctrl + Super')]
+
+
+class Shortcuts:
+    """Optional global hotkeys <mod>1..9 → the dock's 1st..9th item (needs libkeybinder)."""
+    def __init__(self, dock):
+        self.dock = dock
+        self.bound = []
+        self.failed = []
+        self.kb = None
+        try:
+            gi.require_version('Keybinder', '3.0')
+            from gi.repository import Keybinder
+            Keybinder.init()
+            self.kb = Keybinder
+        except (ValueError, ImportError):
+            self.kb = None
+
+    @property
+    def available(self):
+        return self.kb is not None
+
+    def apply(self):
+        self.unbind_all()
+        if not self.dock.cfg['shortcuts'] or self.kb is None:
+            return
+        mod = self.dock.cfg['shortcut_mod']
+        for n in range(1, 10):
+            key = f'{mod}{n}'
+            try:
+                ok = self.kb.bind(key, self._fire, n)
+            except Exception:
+                ok = False
+            (self.bound if ok else self.failed).append(key)
+
+    def unbind_all(self):
+        for key in self.bound:
+            try:
+                self.kb.unbind(key)
+            except Exception:
+                pass
+        self.bound, self.failed = [], []
+
+    def _fire(self, keystring, n):
+        self.dock.activate_nth(n, self.kb.get_current_event_time())
+
+
+# --------------------------------------------------------------------------- update notice
+
+REPO = 'papersciencemind-maker/wavedock'
+RELEASES_API = f'https://api.github.com/repos/{REPO}/releases/latest'
+RELEASES_PAGE = f'https://github.com/{REPO}/releases/latest'
+HOMEPAGE = f'https://github.com/{REPO}'
+
+
+def version_tuple(v):
+    import re
+    return tuple(int(x) for x in re.findall(r'\d+', v or '')[:3]) or (0,)
+
+
+class UpdateChecker:
+    """Once a day asks GitHub for the latest release (sends nothing but a plain request)."""
+    def __init__(self, app):
+        self.app = app
+        self.latest = None
+        self.status = ''
+        self.busy = False
+        self.listeners = []
+        GLib.timeout_add_seconds(45, self._maybe_check)
+        GLib.timeout_add_seconds(3 * 3600, self._maybe_check)
+
+    def _maybe_check(self):
+        cfg = self.app.cfg
+        if cfg['check_updates'] and time.time() - float(cfg['last_update_check'] or 0) > 20 * 3600:
+            self.check()
+        return True
+
+    def check(self):
+        if self.busy:
+            return
+        self.busy = True
+        self.status = 'Checking…'
+        self._notify_listeners()
+        import threading
+        import urllib.request
+
+        def work():
+            tag, err = None, None
+            try:
+                req = urllib.request.Request(RELEASES_API, headers={
+                    'User-Agent': f'WaveDock/{__version__}', 'Accept': 'application/vnd.github+json'})
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    tag = json.load(r).get('tag_name')
+            except Exception as e:
+                err = str(e)
+            GLib.idle_add(self._done, tag, err)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _done(self, tag, err):
+        self.busy = False
+        cfg = self.app.cfg
+        if err or not tag:
+            self.status = 'Could not check for updates (offline?)'
+        else:
+            cfg.set('last_update_check', time.time())
+            self.latest = tag.lstrip('v')
+            if version_tuple(self.latest) > version_tuple(__version__):
+                self.status = f'WaveDock {self.latest} is available'
+                if cfg['notified_version'] != self.latest:
+                    n = Gio.Notification.new(f'WaveDock {self.latest} is available')
+                    n.set_body(f'You have {__version__}. Click to open the download page.')
+                    n.set_default_action('app.open-releases')
+                    n.add_button('Download', 'app.open-releases')
+                    self.app.send_notification('wavedock-update', n)
+                    cfg.set('notified_version', self.latest)
+            else:
+                self.status = f'You have the latest version ({__version__})'
+        self._notify_listeners()
+        return False
+
+    def update_available(self):
+        return bool(self.latest) and version_tuple(self.latest) > version_tuple(__version__)
+
+    def _notify_listeners(self):
+        for cb in list(self.listeners):
+            cb()
+
+
+def open_url(url):
+    try:
+        with quiet_stderr():
+            Gio.AppInfo.launch_default_for_uri(url, None)
+    except GLib.Error as e:
+        log('could not open', url, e.message)
 
 
 # --------------------------------------------------------------------------- settings window
@@ -1902,101 +2830,71 @@ def set_autostart(on):
             pass
 
 
+
 class SettingsWindow(Gtk.Window):
     def __init__(self, dock):
         super().__init__(title=f'{APP_NAME} Settings')
         self.dock = dock
         self.cfg = dock.cfg
         self.set_application(dock.app)
-        self.set_default_size(560, 720)
+        self.set_default_size(620, 700)
         self.set_position(Gtk.WindowPosition.CENTER)
         theme = Gtk.IconTheme.get_default()
         self.set_icon_name('wavedock' if theme.has_icon('wavedock') else 'preferences-system-windows')
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.add(outer)
-        sw = Gtk.ScrolledWindow()
-        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sw.set_vexpand(True)
-        outer.pack_start(sw, True, True, 0)
-        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
-        for m in ('top', 'bottom', 'start', 'end'):
-            getattr(body, f'set_margin_{m}')(20)
-        sw.add(body)
+        self.nb = Gtk.Notebook()
+        self.nb.set_vexpand(True)
+        outer.pack_start(self.nb, True, True, 0)
+        self._pages = {}
+        self._build_behavior()
+        self._build_appearance()
+        self._build_items()
+        self._build_shortcuts()
+        self._build_about()
 
-        # --- Behaviour
-        g = self._section(body, 'Behavior')
-        self._switch(g, 0, 'Always hide (reveal at the bottom screen edge)', 'autohide')
-        self._scale(g, 1, 'Hide delay', 'hide_delay', 0, 2000, 50, fmt=lambda v: f'{int(v)} ms', integer=True)
-        self._scale(g, 2, 'Reveal delay', 'reveal_delay', 0, 1000, 25, fmt=lambda v: f'{int(v)} ms', integer=True)
-        lbl = Gtk.Label(label='Start at login', xalign=0, hexpand=True)
-        sw_auto = Gtk.Switch(halign=Gtk.Align.END, valign=Gtk.Align.CENTER)
-        sw_auto.set_active(autostart_enabled())
-        sw_auto.connect('notify::active', lambda s, p: set_autostart(s.get_active()))
-        g.attach(lbl, 0, 3, 1, 1)
-        g.attach(sw_auto, 1, 3, 1, 1)
-        self._switch(g, 4, 'Window previews when resting on an icon', 'previews')
-        self._scale(g, 5, 'Preview delay', 'preview_delay', 100, 1500, 50, fmt=lambda v: f'{int(v)} ms', integer=True)
-
-        # --- Appearance
-        g = self._section(body, 'Appearance')
-        lbl = Gtk.Label(label='Theme', xalign=0, hexpand=True)
-        combo = Gtk.ComboBoxText(halign=Gtk.Align.END)
-        for tid, tname in THEMES:
-            combo.append(tid, tname)
-        combo.set_active_id(self.cfg['theme'])
-        combo.connect('changed', lambda c: self.cfg.set('theme', c.get_active_id()))
-        g.attach(lbl, 0, 0, 1, 1)
-        g.attach(combo, 1, 0, 1, 1)
-        self._scale(g, 1, 'Icon size', 'icon_size', 24, 128, 2, fmt=lambda v: f'{int(v)} px', integer=True)
-        self._scale(g, 2, 'Icon spacing', 'gap', 0, 32, 1, fmt=lambda v: f'{int(v)} px', integer=True)
-        self._switch(g, 3, 'Magnify on hover', 'zoom_enabled')
-        self._scale(g, 4, 'Zoom intensity', 'zoom', 1.1, 3.0, 0.05, fmt=lambda v: f'{int(round(v * 100))}%')
-        self._scale(g, 5, 'Zoom width', 'zoom_range', 1.2, 5.0, 0.1, fmt=lambda v: f'{v:.1f} icons')
-        self._switch(g, 6, 'Show app name on hover', 'show_labels')
-        self._scale(g, 7, 'Distance from edge', 'bottom_margin', 0, 40, 1, fmt=lambda v: f'{int(v)} px', integer=True)
-
-        # --- Pinned apps
-        g = self._section(body, 'Pinned Applications')
-        hint = Gtk.Label(xalign=0, wrap=True)
-        hint.set_markup('<small>Tip: you can also drag pinned icons along the dock to reorder them, '
-                        'or drag one up and off the dock to unpin it.</small>')
-        hint.get_style_context().add_class('dim-label')
-        g.attach(hint, 0, 0, 2, 1)
-        frame = Gtk.Frame()
-        self.pin_list = Gtk.ListBox()
-        self.pin_list.set_selection_mode(Gtk.SelectionMode.NONE)
-        frame.add(self.pin_list)
-        g.attach(frame, 0, 1, 2, 1)
-        add_btn = Gtk.Button.new_with_label('Add Application…')
-        add_btn.set_halign(Gtk.Align.START)
-        add_btn.connect('clicked', lambda b: self._pick_app())
-        g.attach(add_btn, 0, 2, 2, 1)
-        self._fill_pins()
-
-        # --- footer
         bar = Gtk.Box(spacing=8)
         for m in ('top', 'bottom', 'start', 'end'):
             getattr(bar, f'set_margin_{m}')(12)
         reset = Gtk.Button.new_with_label('Restore Defaults')
+        reset.set_tooltip_text('Reset every setting except your dock items')
         reset.connect('clicked', lambda b: self._reset())
-        quit_b = Gtk.Button.new_with_label(f'Quit {APP_NAME}')
-        quit_b.connect('clicked', lambda b: dock.app.quit())
         close = Gtk.Button.new_with_label('Close')
         close.get_style_context().add_class('suggested-action')
         close.connect('clicked', lambda b: self.destroy())
         bar.pack_start(reset, False, False, 0)
-        bar.pack_start(quit_b, False, False, 0)
         bar.pack_end(close, False, False, 0)
         outer.pack_start(Gtk.Separator(), False, False, 0)
         outer.pack_start(bar, False, False, 0)
 
         self._cfg_cb = self._on_cfg
         self.cfg.connect(self._cfg_cb)
-        self.connect('destroy', lambda *a: self.cfg.disconnect(self._cfg_cb))
+        self._upd_cb = self._update_about
+        dock.app.updates.listeners.append(self._upd_cb)
+
+        def cleanup(*a):
+            self.cfg.disconnect(self._cfg_cb)
+            if self._upd_cb in dock.app.updates.listeners:
+                dock.app.updates.listeners.remove(self._upd_cb)
+        self.connect('destroy', cleanup)
         self.show_all()
 
-    # builders
+    def show_page(self, name):
+        if name in self._pages:
+            self.nb.set_current_page(self._pages[name])
+
+    # ----- builders
+    def _page(self, name, title):
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        for m in ('top', 'bottom', 'start', 'end'):
+            getattr(body, f'set_margin_{m}')(20)
+        sw.add(body)
+        self._pages[name] = self.nb.append_page(sw, Gtk.Label(label=title))
+        return body
+
     def _section(self, body, title):
         lbl = Gtk.Label(xalign=0)
         lbl.set_markup(f'<b>{GLib.markup_escape_text(title)}</b>')
@@ -2004,18 +2902,45 @@ class SettingsWindow(Gtk.Window):
         g = Gtk.Grid(column_spacing=16, row_spacing=10)
         g.set_margin_start(12)
         body.pack_start(g, False, False, 0)
+        g._row = 0
         return g
 
-    def _switch(self, g, row, text, key):
+    def _row(self, g, text, widget, tip=None):
         lbl = Gtk.Label(label=text, xalign=0, hexpand=True)
+        lbl.set_line_wrap(True)
+        if tip:
+            lbl.set_tooltip_text(tip)
+            widget.set_tooltip_text(tip)
+        g.attach(lbl, 0, g._row, 1, 1)
+        g.attach(widget, 1, g._row, 1, 1)
+        g._row += 1
+        return widget
+
+    def _hint(self, g, markup):
+        lbl = Gtk.Label(xalign=0)
+        lbl.set_line_wrap(True)
+        lbl.set_max_width_chars(70)
+        lbl.set_markup(f'<small>{markup}</small>')
+        lbl.get_style_context().add_class('dim-label')
+        g.attach(lbl, 0, g._row, 2, 1)
+        g._row += 1
+        return lbl
+
+    def _switch(self, g, text, key, tip=None):
         s = Gtk.Switch(halign=Gtk.Align.END, valign=Gtk.Align.CENTER)
         s.set_active(bool(self.cfg[key]))
         s.connect('notify::active', lambda s, p: self.cfg.set(key, s.get_active()))
-        g.attach(lbl, 0, row, 1, 1)
-        g.attach(s, 1, row, 1, 1)
+        return self._row(g, text, s, tip)
 
-    def _scale(self, g, row, text, key, lo, hi, step, fmt, integer=False):
-        lbl = Gtk.Label(label=text, xalign=0, hexpand=True)
+    def _combo(self, g, text, key, choices, tip=None):
+        c = Gtk.ComboBoxText(halign=Gtk.Align.END)
+        for cid, cname in choices:
+            c.append(cid, cname)
+        c.set_active_id(self.cfg[key])
+        c.connect('changed', lambda c: c.get_active_id() is not None and self.cfg.set(key, c.get_active_id()))
+        return self._row(g, text, c, tip)
+
+    def _scale(self, g, text, key, lo, hi, step, fmt, integer=False):
         sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, step)
         sc.set_size_request(260, -1)
         sc.set_value(self.cfg[key])
@@ -2026,31 +2951,225 @@ class SettingsWindow(Gtk.Window):
             v = s.get_value()
             self.cfg.set(key, int(round(v)) if integer else round(v, 2))
         sc.connect('value-changed', changed)
-        g.attach(lbl, 0, row, 1, 1)
-        g.attach(sc, 1, row, 1, 1)
+        return self._row(g, text, sc)
+
+    def _build_behavior(self):
+        body = self._page('behavior', 'Behavior')
+        g = self._section(body, 'Visibility')
+        self._combo(g, 'Hide the dock', 'hide_mode', [
+            ('always', 'Always (reveal at the screen edge)'),
+            ('dodge', 'When a window covers it'),
+            ('never', 'Never (always visible)')])
+        self._scale(g, 'Hide delay', 'hide_delay', 0, 2000, 50, lambda v: f'{int(v)} ms', integer=True)
+        self._scale(g, 'Reveal delay', 'reveal_delay', 0, 1000, 25, lambda v: f'{int(v)} ms', integer=True)
+
+        g = self._section(body, 'Position')
+        self._combo(g, 'Screen edge', 'position', [('bottom', 'Bottom'), ('left', 'Left'), ('right', 'Right')])
+        disp = Gdk.Display.get_default()
+        scr = Gdk.Screen.get_default()
+        mons = [('', 'Primary monitor')]
+        for i in range(disp.get_n_monitors()):
+            plug = plug_name(scr, i) or f'Monitor {i + 1}'
+            geo = disp.get_monitor(i).get_geometry()
+            mons.append((plug, f'{plug} ({geo.width}×{geo.height})'))
+        if self.cfg['monitor'] and self.cfg['monitor'] not in [m[0] for m in mons]:
+            mons.append((self.cfg['monitor'], f"{self.cfg['monitor']} (not connected)"))
+        self._combo(g, 'Monitor', 'monitor', mons)
+
+        g = self._section(body, 'Windows & apps')
+        self._switch(g, 'Window previews when resting on an icon', 'previews')
+        self._scale(g, 'Preview delay', 'preview_delay', 100, 1500, 50, lambda v: f'{int(v)} ms', integer=True)
+        self._switch(g, 'Bounce and glow when an app needs attention', 'attention')
+        self._switch(g, 'Show the hidden dock when an app needs attention', 'attention_reveal')
+        s = Gtk.Switch(halign=Gtk.Align.END, valign=Gtk.Align.CENTER)
+        s.set_active(autostart_enabled())
+        s.connect('notify::active', lambda s, p: set_autostart(s.get_active()))
+        self._row(g, 'Start at login', s)
+
+    def _build_appearance(self):
+        body = self._page('appearance', 'Appearance')
+        g = self._section(body, 'Style')
+        self._combo(g, 'Background', 'theme', THEMES)
+        self._combo(g, 'Colors', 'color_scheme', [('auto', 'Follow system'), ('dark', 'Dark'), ('light', 'Light')])
+        box = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        sys_sw = Gtk.CheckButton.new_with_label('System')
+        btn = Gtk.ColorButton()
+        rgba = Gdk.RGBA()
+        rgba.parse(self.cfg['accent'] or '#3584e4')
+        if not self.cfg['accent']:
+            r, gg, b = self.dock._accent()
+            rgba.red, rgba.green, rgba.blue, rgba.alpha = r, gg, b, 1.0
+        btn.set_rgba(rgba)
+        sys_sw.set_active(not self.cfg['accent'])
+        btn.set_sensitive(bool(self.cfg['accent']))
+
+        def hexc(c):
+            return '#%02x%02x%02x' % (int(c.red * 255), int(c.green * 255), int(c.blue * 255))
+
+        def sys_toggled(w):
+            btn.set_sensitive(not w.get_active())
+            self.cfg.set('accent', '' if w.get_active() else hexc(btn.get_rgba()))
+        sys_sw.connect('toggled', sys_toggled)
+        btn.connect('color-set', lambda b: self.cfg.set('accent', hexc(b.get_rgba())))
+        box.pack_start(sys_sw, False, False, 0)
+        box.pack_start(btn, False, False, 0)
+        self._row(g, 'Accent color', box)
+        self._switch(g, 'Unread counts and progress bars on icons', 'badges')
+        self._switch(g, 'Show app name on hover', 'show_labels')
+
+        g = self._section(body, 'Size & zoom')
+        self._scale(g, 'Icon size', 'icon_size', 24, 128, 2, lambda v: f'{int(v)} px', integer=True)
+        self._scale(g, 'Icon spacing', 'gap', 0, 32, 1, lambda v: f'{int(v)} px', integer=True)
+        self._switch(g, 'Magnify on hover', 'zoom_enabled')
+        self._scale(g, 'Zoom intensity', 'zoom', 1.1, 3.0, 0.05, lambda v: f'{int(round(v * 100))}%')
+        self._scale(g, 'Zoom width', 'zoom_range', 1.2, 5.0, 0.1, lambda v: f'{v:.1f} icons')
+        self._scale(g, 'Distance from edge', 'bottom_margin', 0, 40, 1, lambda v: f'{int(v)} px', integer=True)
+
+    def _build_items(self):
+        body = self._page('items', 'Dock Items')
+        g = self._section(body, 'Items on the dock')
+        self._hint(g, 'Order here is the order on the dock. You can also drag icons along the dock to '
+                      'reorder them, drag one off the dock to remove it, or drop an application '
+                      '(<tt>.desktop</tt> file) onto the dock to pin it.')
+        frame = Gtk.Frame()
+        self.pin_list = Gtk.ListBox()
+        self.pin_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        frame.add(self.pin_list)
+        g.attach(frame, 0, g._row, 2, 1)
+        g._row += 1
+        bb = Gtk.Box(spacing=6)
+        b = Gtk.Button.new_with_label('Add Application…')
+        b.connect('clicked', lambda b: self._pick_app())
+        bb.pack_start(b, False, False, 0)
+        mb = Gtk.MenuButton(label='Add Item')
+        menu = Gtk.Menu()
+        self._add_items = {}
+        for kid, label in (('trash', 'Trash'), ('desktop', 'Show Desktop'), ('separator', 'Separator'),
+                           ('folder', 'Folder Stack…')):
+            mi = Gtk.MenuItem.new_with_label(label)
+            mi.connect('activate', lambda w, kid=kid: self._add_special(kid))
+            menu.append(mi)
+            self._add_items[kid] = mi
+        menu.show_all()
+        mb.set_popup(menu)
+        bb.pack_start(mb, False, False, 0)
+        g.attach(bb, 0, g._row, 2, 1)
+        g._row += 1
+        self._hint(g, '<b>Trash</b>: click to open, drop files on it to delete them, right-click to empty.  '
+                      '<b>Show Desktop</b>: click to hide or bring back all windows.  '
+                      '<b>Folder Stack</b>: click to see the newest files in a folder (for example Downloads).')
+        self._fill_pins()
+
+    def _build_shortcuts(self):
+        body = self._page('shortcuts', 'Shortcuts')
+        g = self._section(body, 'Keyboard shortcuts')
+        sh = self.dock.shortcuts
+        if not sh.available:
+            self._hint(g, 'Shortcuts need the <b>keybinder</b> library. Install it with:\n'
+                          '<tt>sudo apt install gir1.2-keybinder-3.0</tt>\nthen restart the dock.')
+        self._hint(g, 'Press a key combination plus a number from 1 to 9 to open or switch to the 1st to 9th '
+                      'item on the dock, just like clicking it. Off by default.')
+        sw = self._switch(g, 'Enable shortcuts', 'shortcuts')
+        sw.set_sensitive(sh.available)
+        c = self._combo(g, 'Key combination', 'shortcut_mod', SHORTCUT_MODS)
+        c.set_sensitive(sh.available)
+        self.sc_status = self._hint(g, '')
+        self._hint(g, 'Tip: without keybinder you can still bind <tt>wavedock --activate N</tt> to any '
+                      'key yourself in <i>System Settings → Keyboard → Shortcuts → Custom Shortcuts</i>.')
+        self._update_shortcut_status()
+
+    def _build_about(self):
+        body = self._page('about', 'About')
+        g = self._section(body, f'{APP_NAME} {__version__}')
+        self._hint(g, 'A fluid, workspace-aware dock for Linux Mint Cinnamon. Free software (GPL-3.0).')
+        link = Gtk.LinkButton.new_with_label(HOMEPAGE, 'Project page, help and bug reports')
+        link.set_halign(Gtk.Align.START)
+        g.attach(link, 0, g._row, 2, 1)
+        g._row += 1
+        g = self._section(body, 'Updates')
+        self._switch(g, 'Tell me when a new version is released', 'check_updates',
+                     tip='Asks github.com once a day for the latest version number. Nothing about you is sent.')
+        row = Gtk.Box(spacing=8)
+        self.upd_label = Gtk.Label(xalign=0)
+        self.upd_label.set_line_wrap(True)
+        chk = Gtk.Button.new_with_label('Check Now')
+        chk.connect('clicked', lambda b: self.dock.app.updates.check())
+        self.upd_dl = Gtk.Button.new_with_label('Download')
+        self.upd_dl.connect('clicked', lambda b: open_url(RELEASES_PAGE))
+        row.pack_start(self.upd_label, True, True, 0)
+        row.pack_end(self.upd_dl, False, False, 0)
+        row.pack_end(chk, False, False, 0)
+        g.attach(row, 0, g._row, 2, 1)
+        g._row += 1
+        g = self._section(body, 'Troubleshooting')
+        self._hint(g, f'If the dock ever crashes it restarts by itself. Its log is in '
+                      f'<tt>{GLib.markup_escape_text(LOG_FILE)}</tt> — please attach it to bug reports.')
+        q = Gtk.Button.new_with_label(f'Quit {APP_NAME}')
+        q.set_halign(Gtk.Align.START)
+        q.connect('clicked', lambda b: self.dock.app.quit())
+        g.attach(q, 0, g._row, 2, 1)
+        g._row += 1
+        self._update_about()
+
+    # ----- state updates
+    def _update_about(self):
+        u = self.dock.app.updates
+        self.upd_label.set_text(u.status or f'Installed version: {__version__}')
+        self.upd_dl.set_visible(u.update_available())
+        self.upd_dl.set_no_show_all(not u.update_available())
+
+    def _update_shortcut_status(self):
+        sh = self.dock.shortcuts
+        if not self.cfg['shortcuts'] or not sh.available:
+            self.sc_status.set_markup('')
+        elif sh.failed:
+            names = ', '.join(k.replace('<Super>', 'Super+').replace('<Alt>', 'Alt+')
+                              .replace('<Primary>', 'Ctrl+') for k in sh.failed)
+            self.sc_status.set_markup(f'<small>⚠ Already used by another program: {GLib.markup_escape_text(names)}. '
+                                      'Pick another key combination.</small>')
+        else:
+            self.sc_status.set_markup('<small>✓ Shortcuts are active.</small>')
+
+    def _on_cfg(self, key):
+        if key == 'pinned':
+            self._fill_pins()
+        elif key in ('shortcuts', 'shortcut_mod'):
+            GLib.idle_add(lambda: (self._update_shortcut_status(), False)[1])
 
     def _fill_pins(self):
         for c in self.pin_list.get_children():
             self.pin_list.remove(c)
         pins = list(self.cfg['pinned'])
+        have = set(pins)
+        self._add_items['trash'].set_sensitive(SPECIAL + 'trash' not in have)
+        self._add_items['desktop'].set_sensitive(SPECIAL + 'desktop' not in have)
         if not pins:
-            row = Gtk.Label(label='No pinned applications', margin=12)
+            row = Gtk.Label(label='Nothing pinned yet', margin=12)
             row.get_style_context().add_class('dim-label')
             self.pin_list.add(row)
         for i, pid in enumerate(pins):
-            info = self.dock.apps.get(pid)
+            kind = special_kind(pid)
             box = Gtk.Box(spacing=10, margin=6)
-            img = Gtk.Image.new_from_gicon(info.get_icon() if info and info.get_icon()
-                                           else Gio.ThemedIcon.new('application-x-executable'),
-                                           Gtk.IconSize.DND)
+            if kind == 'app':
+                info = self.dock.apps.get(pid)
+                gicon = info.get_icon() if info and info.get_icon() else Gio.ThemedIcon.new('application-x-executable')
+                name = info.get_display_name() if info else f'{pid} (not installed)'
+            else:
+                tmp = DockItem(pid, None)
+                gicon = tmp.gicon() or Gio.ThemedIcon.new('list-remove-symbolic')
+                name = tmp.name
+                if kind == 'separator':
+                    gicon = Gio.ThemedIcon.new('view-more-horizontal-symbolic')
+                elif kind == 'folder':
+                    name = f'{tmp.name} — folder stack'
+            img = Gtk.Image.new_from_gicon(gicon, Gtk.IconSize.DND)
             img.set_pixel_size(32)
-            name = info.get_display_name() if info else f'{pid} (not installed)'
             box.pack_start(img, False, False, 0)
             box.pack_start(Gtk.Label(label=name, xalign=0), True, True, 0)
-            for icon, tip, fn, ok in (('go-up-symbolic', 'Move left', lambda i=i: self._move(i, -1), i > 0),
-                                      ('go-down-symbolic', 'Move right', lambda i=i: self._move(i, 1),
+            for icon, tip, fn, ok in (('go-up-symbolic', 'Move earlier', lambda i=i: self._move(i, -1), i > 0),
+                                      ('go-down-symbolic', 'Move later', lambda i=i: self._move(i, 1),
                                        i < len(pins) - 1),
-                                      ('list-remove-symbolic', 'Unpin', lambda p=pid: self._unpin(p), True)):
+                                      ('list-remove-symbolic', 'Remove from dock', lambda p=pid: self._unpin(p), True)):
                 b = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
                 b.set_tooltip_text(tip)
                 b.set_relief(Gtk.ReliefStyle.NONE)
@@ -2070,13 +3189,29 @@ class SettingsWindow(Gtk.Window):
     def _unpin(self, pid):
         self.cfg.set('pinned', [p for p in self.cfg['pinned'] if p != pid])
 
-    def _on_cfg(self, key):
-        if key == 'pinned':
-            self._fill_pins()
+    def _add_special(self, kind):
+        if kind == 'folder':
+            self._pick_folder()
+        elif kind == 'separator':
+            self.dock.add_pinned(self.dock.new_separator_key())
+        else:
+            self.dock.add_pinned(SPECIAL + kind)
+
+    def _pick_folder(self):
+        dlg = Gtk.FileChooserDialog(title='Choose a Folder for the Stack', transient_for=self,
+                                    action=Gtk.FileChooserAction.SELECT_FOLDER)
+        dlg.add_button('Cancel', Gtk.ResponseType.CANCEL)
+        dlg.add_button('Add', Gtk.ResponseType.OK)
+        downloads = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
+        if downloads and os.path.isdir(downloads):
+            dlg.set_current_folder(downloads)
+        if dlg.run() == Gtk.ResponseType.OK and dlg.get_filename():
+            self.dock.add_pinned(SPECIAL + 'folder:' + dlg.get_filename())
+        dlg.destroy()
 
     def _reset(self):
         for k, v in DEFAULTS.items():
-            if k != 'pinned':
+            if k not in ('pinned', 'last_update_check', 'notified_version'):
                 self.cfg.set(k, v)
         dock = self.dock
         self.destroy()
@@ -2120,7 +3255,7 @@ class SettingsWindow(Gtk.Window):
         resp = dlg.run()
         row = lb.get_selected_row()
         if resp == Gtk.ResponseType.OK and row is not None:
-            self.cfg.set('pinned', list(self.cfg['pinned']) + [row.app_id])
+            self.dock.add_pinned(row.app_id)
         dlg.destroy()
 
 
@@ -2137,6 +3272,9 @@ class WaveDockApp(Gtk.Application):
                              'Print the version and exit', None)
         self.add_main_option('quit', ord('q'), GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
                              'Quit the running dock', None)
+        self.add_main_option('activate', ord('a'), GLib.OptionFlags.NONE, GLib.OptionArg.INT,
+                             'Open or switch to the N-th dock item (like clicking it)', 'N')
+        self.updates = None
 
     def do_command_line(self, cl):
         opts = cl.get_options_dict().end().unpack()
@@ -2152,9 +3290,15 @@ class WaveDockApp(Gtk.Application):
             self.cfg = Config()
             if self.cfg.first_run and not os.path.exists(AUTOSTART_FILE):
                 set_autostart(True)       # a dock should come back after login
+            act = Gio.SimpleAction.new('open-releases', None)
+            act.connect('activate', lambda *a: open_url(RELEASES_PAGE))
+            self.add_action(act)
+            self.updates = UpdateChecker(self)
             self.dock = Dock(self)
         if 'settings' in opts:
             self.dock.open_settings()
+        if 'activate' in opts:
+            self.dock.activate_nth(int(opts['activate']))
         return 0
 
     def do_shutdown(self):
@@ -2181,7 +3325,7 @@ def supervise():
     """Run the dock in a child process and bring it back if it ever crashes."""
     import subprocess
     logf = _open_log()
-    env = dict(os.environ, WAVEDOCK_SUPERVISED='1')
+    env = dict(os.environ, WAVEDOCK_SUPERVISED=str(os.getpid()))
     crashes = []
     child = None
 
@@ -2206,11 +3350,16 @@ def supervise():
 
 
 def main():
+    global SUPERVISED
+    # The supervisor marks its child with its own pid. Checking the parent pid means a marker
+    # inherited by some other program (older versions leaked it to launched apps) is ignored,
+    # and removing it keeps it out of the apps the dock starts.
+    mark = os.environ.pop('WAVEDOCK_SUPERVISED', '')
+    SUPERVISED = mark.isdigit() and int(mark) > 1 and int(mark) == os.getppid()   # 1.1 leaked '1'
     # Plain `wavedock` starts a small supervisor that restarts the dock after a crash.
-    if (len(sys.argv) == 1 and os.environ.get('WAVEDOCK_SUPERVISED') != '1'
-            and not os.environ.get('WAVEDOCK_NO_SUPERVISOR')):
+    if len(sys.argv) == 1 and not SUPERVISED and not os.environ.get('WAVEDOCK_NO_SUPERVISOR'):
         return supervise()
-    if os.environ.get('WAVEDOCK_SUPERVISED') == '1':
+    if SUPERVISED:
         import faulthandler
         logf = _open_log()
         logf.write(f'{time.strftime("%F %T")} WaveDock {__version__} started (pid {os.getpid()})\n')

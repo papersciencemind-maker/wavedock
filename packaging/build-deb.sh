@@ -29,6 +29,7 @@ Section: x11
 Priority: optional
 Architecture: all
 Depends: python3, python3-gi, python3-gi-cairo, python3-cairo, gir1.2-gtk-3.0, gir1.2-wnck-3.0
+Recommends: gir1.2-keybinder-3.0
 Installed-Size: $SIZE
 Maintainer: Jim
 Homepage: https://github.com/papersciencemind-maker/wavedock

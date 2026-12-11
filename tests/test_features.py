@@ -1,0 +1,135 @@
+"""1.2 features: badges/progress, attention, optional items, folder stacks, drag & drop,
+--activate, light/dark colours and the Settings window."""
+import os
+import tempfile
+
+# a private applications dir with a test app, before GIO reads the environment
+_data = tempfile.mkdtemp(prefix='wavedock-data-')
+os.makedirs(os.path.join(_data, 'applications'))
+for name in ('wdtest', 'wdother'):
+    with open(os.path.join(_data, 'applications', f'{name}.desktop'), 'w') as f:
+        f.write(f'[Desktop Entry]\nType=Application\nName={name}\nExec=true %U\nIcon=folder\n')
+os.environ['XDG_DATA_HOME'] = _data
+
+from harness import DockTest, wd  # noqa: E402
+from gi.repository import GLib, Gio, Gtk  # noqa: E402
+import cairo  # noqa: E402
+
+folder = tempfile.mkdtemp(prefix='stack-')
+for i in range(7):
+    open(os.path.join(folder, f'file{i}.txt'), 'w').write('x')
+
+t = DockTest('features', hide_mode='never', pinned=[
+    'wdtest.desktop', 'wavedock:separator:1', 'wavedock:trash', 'wavedock:desktop',
+    'wavedock:folder:' + folder])
+st = {}
+
+
+def render(d, name):
+    """Draw the dock to an offscreen surface (exercises every drawing path)."""
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, int(d.get_allocated_width()), int(d.get_allocated_height()))
+    cr = cairo.Context(surf)
+    d._on_draw(d, cr)
+    out = os.environ.get('WAVEDOCK_RENDER_DIR')
+    if out:
+        surf.write_to_png(os.path.join(out, f'{name}.png'))
+    return surf
+
+
+def items(d):
+    kinds = [it.kind for it in d.items]
+    t.check('optional items appear in order', kinds == ['app', 'separator', 'trash', 'desktop', 'folder'], kinds)
+    L = d._layout()
+    widths = {o.kind: w for o, x0, w in L.slots}
+    t.check('separator is narrower than icons', widths['separator'] < widths['app'] * 0.6, widths)
+    # badges & progress through the real D-Bus signal
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    props = {'count': GLib.Variant('x', 7), 'count-visible': GLib.Variant('b', True),
+             'progress': GLib.Variant('d', 0.4), 'progress-visible': GLib.Variant('b', True)}
+    bus.emit_signal(None, '/com/canonical/unity/launcherentry/1', 'com.canonical.Unity.LauncherEntry',
+                    'Update', GLib.Variant('(sa{sv})', ('application://wdtest.desktop', props)))
+    bus.flush_sync(None)
+
+
+def badges(d):
+    e = d.entries.get('wdtest.desktop') or {}
+    t.check('unread count received over D-Bus', e.get('count') == 7 and e.get('count-visible'), e)
+    t.check('progress received over D-Bus', abs(e.get('progress', 0) - 0.4) < 1e-6, e)
+    render(d, 'badges-dark')
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    bus.emit_signal(None, '/x', 'com.canonical.Unity.LauncherEntry', 'Update',
+                    GLib.Variant('(sa{sv})', ('application://wdtest.desktop', {'urgent': GLib.Variant('b', True)})))
+    bus.flush_sync(None)
+
+
+def urgent(d):
+    it = next(i for i in d.items if i.key == 'wdtest.desktop')
+    t.check('urgent flag starts the attention animation', it.attention)
+    d.cfg.set('color_scheme', 'light', save=False)
+    t.check('light scheme is honoured', not d.is_dark())
+    d.cfg.set('accent', '#ff8800', save=False)
+    t.check('custom accent colour is used', all(abs(a - b) < 0.01 for a, b in zip(d._accent(), (1, 0.533, 0))))
+    render(d, 'badges-light')
+    d.cfg.set('color_scheme', 'dark', save=False)
+    t.check('dark scheme is honoured', d.is_dark())
+    # folder stack
+    fold = next(i for i in d.items if i.kind == 'folder')
+    d.activate_item(fold, 0)
+
+
+def stack(d):
+    t.check('folder stack opens with the newest files', d.stack.get_visible() and len(d.stack.entries) == 7,
+            len(d.stack.entries))
+    d.stack.hide_stack()
+    # drag & drop: a .desktop file onto the dock pins it at the drop position
+    L = d._layout()
+    x0, w = next((x0, w) for o, x0, w in L.slots if o.kind == 'separator')
+    uri = Gio.File.new_for_path(os.path.join(_data, 'applications', 'wdother.desktop')).get_uri()
+    ok = d.handle_drop([uri], x0 + w / 2, d.H - d.margin - d.ind_h - 10)
+    t.check('dropped .desktop file is pinned at the drop spot',
+            ok and d.cfg['pinned'][:2] == ['wdtest.desktop', 'wdother.desktop'], d.cfg['pinned'])
+    # file onto the trash
+    victim = os.path.join(folder, 'file0.txt')
+    tr = next(o for o in d.items if o.kind == 'trash')
+    for o, x0, w in d._layout().slots:
+        if o is tr:
+            d.handle_drop([Gio.File.new_for_path(victim).get_uri()], x0 + w / 2, d.H - d.margin - d.ind_h - 10)
+    t.check('file dropped on the Trash is moved to the trash', not os.path.exists(victim))
+    # --activate N on the show-desktop item (separators are not counted)
+    before = d.screen.get_showing_desktop()
+    d.activate_nth(4)
+    st['before'] = before
+
+
+def activated(d):
+    t.check('--activate N acts like clicking the N-th item',
+            d.screen.get_showing_desktop() != st['before'])
+    d.screen.toggle_showing_desktop(False)
+    d.open_settings()
+    win = d.settings_win
+    for page in ('behavior', 'appearance', 'items', 'shortcuts', 'about'):
+        win.show_page(page)
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+    t.check('settings window opens on every tab', win is not None and win.nb.get_n_pages() == 5)
+    rows = len(win.pin_list.get_children())
+    t.check('settings lists every dock item', rows == len(d.cfg['pinned']), rows)
+    win._add_special('separator')
+    t.check('"Add Item → Separator" adds a second separator',
+            sum(p.startswith('wavedock:separator') for p in d.cfg['pinned']) == 2, d.cfg['pinned'])
+    d.cfg.set('position', 'left', save=False)
+
+
+def left(d):
+    render(d, 'left')
+    t.check('vertical dock draws without errors', True)
+    t.check('update version compare', wd.version_tuple('1.10.0') > wd.version_tuple('1.9.2'))
+
+
+t.step(2000, items)
+t.step(400, badges)
+t.step(400, urgent)
+t.step(400, stack)
+t.step(500, activated)
+t.step(600, left)
+t.run()

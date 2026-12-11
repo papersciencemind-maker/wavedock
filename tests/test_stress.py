@@ -7,7 +7,7 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-env = dict(os.environ, WAVEDOCK_CONFIG_DIR=tempfile.mkdtemp(), WAVEDOCK_NO_SUPERVISOR='1')
+env = dict(os.environ, WAVEDOCK_CONFIG_DIR=tempfile.mkdtemp(), XDG_CACHE_HOME=tempfile.mkdtemp(), WAVEDOCK_NO_SUPERVISOR='1')
 dock = subprocess.Popen([sys.executable, os.path.join(ROOT, 'wavedock.py')], env=env,
                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 time.sleep(2.5)
