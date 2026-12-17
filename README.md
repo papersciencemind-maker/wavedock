@@ -90,7 +90,7 @@ wavedock --version
 Open them from the right-click menu → **Dock Settings…**:
 
 - **Behavior:** hide mode (always / when a window covers it / never), delays, screen edge, monitor, window previews, attention alerts, start at login
-- **Appearance:** background style, light/dark, accent color, border (on/off, color, opacity), badges, labels, icon size, spacing, zoom
+- **Appearance:** background style, translucent opacity, light/dark, accent color, border (on/off, color, opacity), badges, labels, icon size, spacing, zoom
 - **Dock Items:** add, remove and reorder apps, Trash, Show Desktop, separators and folder stacks
 - **Shortcuts:** turn on Super+1…9 and pick the key combination (needs `gir1.2-keybinder-3.0`, installed with the .deb)
 - **About:** version, update notice, log location

@@ -35,7 +35,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkX11, GLib, Gio, GdkPixbuf, Wnck, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
-__version__ = '1.3.0'
+__version__ = '1.4.0'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -63,6 +63,7 @@ DEFAULTS = {
     'attention_reveal': False,  # briefly show the hidden dock when an app needs attention
     'color_scheme': 'auto',  # auto (follow Mint) | dark | light
     'accent': '',            # '' = system accent colour, else '#rrggbb'
+    'translucent_opacity': 0.42,  # background of the Translucent theme, 0..1 (not the border)
     'border': True,          # outline around the dock's background (not for True Transparent)
     'border_color': '',      # '' = same as the accent colour, else '#rrggbb'
     'border_opacity': 0.24,  # 0..1
@@ -1493,21 +1494,23 @@ class Dock(Gtk.Window):
             cr.set_source(g)
             cr.fill()
         else:                                              # translucent (frosted look)
+            alpha = clamp(float(self.cfg['translucent_opacity']), 0, 1)
+            k = min(1.0, alpha / 0.42)                     # shadow and sheen fade out with it
             for i in range(1, 5):
                 rounded_rect(cr, x - i + sdx, y - i + sdy, w + 2 * i, h + 2 * i, r + i)
-                cr.set_source_rgba(0, 0, 0, 0.022)
+                cr.set_source_rgba(0, 0, 0, 0.022 * k)
                 cr.fill()
             rounded_rect(cr, x, y, w, h, r)
             dark = self.is_dark()
             if dark:
-                cr.set_source_rgba(0.13, 0.14, 0.17, 0.42)
+                cr.set_source_rgba(0.13, 0.14, 0.17, alpha)
             else:
-                cr.set_source_rgba(0.97, 0.97, 0.98, 0.55)
+                cr.set_source_rgba(0.97, 0.97, 0.98, alpha)
             cr.fill_preserve()
             g = sheen()
-            g.add_color_stop_rgba(0, 1, 1, 1, 0.16)
-            g.add_color_stop_rgba(0.5, 1, 1, 1, 0.05)
-            g.add_color_stop_rgba(1, 1, 1, 1, 0.03)
+            g.add_color_stop_rgba(0, 1, 1, 1, 0.16 * k)
+            g.add_color_stop_rgba(0.5, 1, 1, 1, 0.05 * k)
+            g.add_color_stop_rgba(1, 1, 1, 1, 0.03 * k)
             cr.set_source(g)
             cr.fill()
         if self.cfg['border']:
@@ -3050,6 +3053,8 @@ class SettingsWindow(Gtk.Window):
         body = self._page('appearance', 'Appearance')
         g = self._section(body, 'Style')
         self._combo(g, 'Background', 'theme', THEMES)
+        bg_op = self._scale(g, 'Translucent background opacity', 'translucent_opacity', 0, 1, 0.01,
+                            lambda v: f'{int(round(v * 100))}%')
         self._combo(g, 'Colors', 'color_scheme', [('auto', 'Follow system'), ('dark', 'Dark'), ('light', 'Light')])
         self._color(g, 'Accent color', 'accent', 'System', self.dock._accent)
         self._switch(g, 'Unread counts and progress bars on icons', 'badges')
@@ -3068,6 +3073,7 @@ class SettingsWindow(Gtk.Window):
             if key in (None, 'border', 'theme'):
                 framed = self.cfg['theme'] != 'transparent'
                 sw.set_sensitive(framed)
+                bg_op.set_sensitive(self.cfg['theme'] == 'translucent')
                 for w in (col, op):
                     w.set_sensitive(framed and bool(self.cfg['border']))
                 hint.set_no_show_all(framed)

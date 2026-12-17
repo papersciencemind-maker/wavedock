@@ -139,6 +139,28 @@ def pixel(d):
     return best
 
 
+def bg_opacity(d):
+    def probe():
+        # alpha of the background (just inside the left end) and colour of the top border line
+        surf, L = render(d, 'bg'), d._layout()
+        buf, stride = surf.get_data(), surf.get_stride()
+        y = int(L.pill_y + d.pill_h / 2) * stride + int(L.left + 5) * 4
+        return buf[y + 3] / 255, pixel(d)
+    for k, v in (('theme', 'translucent'), ('border', True), ('border_color', '#ff0000'), ('border_opacity', 1.0)):
+        d.cfg.set(k, v, save=False)
+    res = {}
+    for v in (0.0, 0.42, 1.0):
+        d.cfg.set('translucent_opacity', v, save=False)
+        res[v] = probe()
+        os.environ.get('WAVEDOCK_RENDER_DIR') and render(d, f'bg-{int(v * 100)}')
+    t.check('translucent opacity: 0% clear, 100% solid',
+            res[0.0][0] < 0.01 and 0.4 < res[0.42][0] < 0.65 and res[1.0][0] > 0.99, res)
+    t.check('translucent opacity leaves the border alone', all(r[1][0] > 240 for r in res.values()), res)
+    d.cfg.set('theme', 'matte', save=False)
+    d.cfg.set('translucent_opacity', 0.0, save=False)
+    t.check('translucent opacity does not affect Matte', probe()[0] > 0.95)
+
+
 def border_accent(d):
     d.cfg.set('border_color', '', save=False)
     for hexa, rgb in (('#00ff00', (0, 1, 0)), ('#0000ff', (0, 0, 1))):
@@ -208,6 +230,7 @@ t.step(500, activated)
 t.step(600, left)
 t.step(800, to_bottom)
 t.step(300, border)
+t.step(300, bg_opacity)
 t.step(300, border_accent)
 t.step(300, scrolling)
 t.step(300, no_monitor)
