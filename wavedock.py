@@ -64,7 +64,7 @@ DEFAULTS = {
     'color_scheme': 'auto',  # auto (follow Mint) | dark | light
     'accent': '',            # '' = system accent colour, else '#rrggbb'
     'border': True,          # outline around the dock's background (not for True Transparent)
-    'border_color': '',      # '' = automatic (white on dark, black on light), else '#rrggbb'
+    'border_color': '',      # '' = same as the accent colour, else '#rrggbb'
     'border_opacity': 0.24,  # 0..1
     'shortcuts': False,      # <mod>1..9 open/switch to dock items (opt-in)
     'shortcut_mod': '<Super>',
@@ -1387,7 +1387,7 @@ class Dock(Gtk.Window):
         rgba = Gdk.RGBA()
         if self.cfg['border_color'] and rgba.parse(self.cfg['border_color']):
             return (rgba.red, rgba.green, rgba.blue)
-        return (1, 1, 1) if self.is_dark() else (0, 0, 0)
+        return self._accent()
 
     def _accent(self):
         custom = self.cfg['accent']
@@ -2988,6 +2988,14 @@ class SettingsWindow(Gtk.Window):
             rgba.red, rgba.green, rgba.blue = auto_rgb()
             rgba.alpha = 1.0
         btn.set_rgba(rgba)
+
+        def refresh():           # while automatic, show the colour actually in use
+            if not self.cfg[key]:
+                c = Gdk.RGBA()
+                c.red, c.green, c.blue = auto_rgb()
+                c.alpha = 1.0
+                btn.set_rgba(c)
+        box.refresh = refresh
         auto.set_active(not self.cfg[key])
         btn.set_sensitive(bool(self.cfg[key]))
 
@@ -2998,6 +3006,7 @@ class SettingsWindow(Gtk.Window):
         def toggled(w):
             btn.set_sensitive(not w.get_active())
             self.cfg.set(key, '' if w.get_active() else hexc())
+            refresh()
         auto.connect('toggled', toggled)
         btn.connect('color-set', lambda b: self.cfg.set(key, hexc()))
         box.pack_start(auto, False, False, 0)
@@ -3048,12 +3057,14 @@ class SettingsWindow(Gtk.Window):
 
         g = self._section(body, 'Border')
         sw = self._switch(g, 'Show a border around the dock', 'border')
-        col = self._color(g, 'Border color', 'border_color', 'Automatic', self.dock.border_rgb)
+        col = self._color(g, 'Border color', 'border_color', 'Same as accent', self.dock.border_rgb)
         op = self._scale(g, 'Border opacity', 'border_opacity', 0, 1, 0.01, lambda v: f'{int(round(v * 100))}%')
         hint = self._hint(g, 'True Transparent has no background, so it has no border. '
                              'Choose Translucent or Matte above to see it.')
 
         def sync(key=None):
+            if key == 'accent':
+                col.refresh()
             if key in (None, 'border', 'theme'):
                 framed = self.cfg['theme'] != 'transparent'
                 sw.set_sensitive(framed)

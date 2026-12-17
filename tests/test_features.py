@@ -139,12 +139,21 @@ def pixel(d):
     return best
 
 
+def border_accent(d):
+    d.cfg.set('border_color', '', save=False)
+    for hexa, rgb in (('#00ff00', (0, 1, 0)), ('#0000ff', (0, 0, 1))):
+        d.cfg.set('accent', hexa, save=False)
+        t.check(f'automatic border follows accent {hexa}', d.border_rgb() == rgb, d.border_rgb())
+    d.cfg.set('border_color', '#ff0000', save=False)
+    t.check('own border colour overrides the accent', d.border_rgb() == (1, 0, 0), d.border_rgb())
+
+
 def to_bottom(d):
     d.cfg.set('position', 'bottom', save=False)
 
 
 def border(d):
-    d.cursor_x, d.hover = None, 0.0
+    d.hover = 0.0
     for theme in ('translucent', 'matte'):
         d.cfg.set('theme', theme, save=False)
         d.cfg.set('border', True, save=False)
@@ -199,6 +208,7 @@ t.step(500, activated)
 t.step(600, left)
 t.step(800, to_bottom)
 t.step(300, border)
+t.step(300, border_accent)
 t.step(300, scrolling)
 t.step(300, no_monitor)
 t.run()
