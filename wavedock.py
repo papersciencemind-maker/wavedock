@@ -35,7 +35,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkX11, GLib, Gio, GdkPixbuf, Wnck, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
-__version__ = '1.4.0'
+__version__ = '1.5.0'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -64,6 +64,7 @@ DEFAULTS = {
     'color_scheme': 'auto',  # auto (follow Mint) | dark | light
     'accent': '',            # '' = system accent colour, else '#rrggbb'
     'translucent_opacity': 0.42,  # background of the Translucent theme, 0..1 (not the border)
+    'corners': 'squircle',   # squircle | round: corner shape of the background and border
     'border': True,          # outline around the dock's background (not for True Transparent)
     'border_color': '',      # '' = same as the accent colour, else '#rrggbb'
     'border_opacity': 0.24,  # 0..1
@@ -120,6 +121,28 @@ def rounded_rect(cr, x, y, w, h, r):
     cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
     cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
     cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+    cr.close_path()
+
+
+# a quarter of the superellipse u^4 + v^4 = 1, from (0, 1) to (1, 0)
+_SQUIRCLE = [(math.sqrt(math.sin(i * math.pi / 48)), math.sqrt(math.cos(i * math.pi / 48)))
+             for i in range(24)] + [(1.0, 0.0)]
+
+
+def squircle_rect(cr, x, y, w, h, r=None):
+    """Rectangle whose ends curve continuously (superellipse) instead of switching from a
+    straight line to an arc. The curve always takes up half the shorter side; r is ignored."""
+    e = max(0.0, min(w, h) / 2)
+    l, t, rt, b = x + e, y + e, x + w - e, y + h - e      # corner centres
+    cr.new_sub_path()
+    for u, v in _SQUIRCLE:
+        cr.line_to(rt + u * e, t - v * e)
+    for u, v in _SQUIRCLE:
+        cr.line_to(rt + v * e, b + u * e)
+    for u, v in _SQUIRCLE:
+        cr.line_to(l - u * e, b + v * e)
+    for u, v in _SQUIRCLE:
+        cr.line_to(l - v * e, t - u * e)
     cr.close_path()
 
 
@@ -1469,6 +1492,7 @@ class Dock(Gtk.Window):
         r = min(h / 2, self.S * 0.34)
         x, y, w, h = self._map_rect(x, y, w, h)
         sdx, sdy = {'left': (-2, 0), 'right': (2, 0)}.get(self.side, (0, 2))
+        shape = squircle_rect if self.cfg['corners'] == 'squircle' else rounded_rect
 
         def sheen():   # gradient from the inner side (away from the screen edge)
             if self.side == 'left':
@@ -1478,10 +1502,10 @@ class Dock(Gtk.Window):
             return cairo.LinearGradient(0, y, 0, y + h)
         if theme == 'matte':
             for i in range(1, 7):                          # soft depth
-                rounded_rect(cr, x - i + sdx, y - i + sdy, w + 2 * i, h + 2 * i, r + i)
+                shape(cr, x - i + sdx, y - i + sdy, w + 2 * i, h + 2 * i, r + i)
                 cr.set_source_rgba(0, 0, 0, 0.028)
                 cr.fill()
-            rounded_rect(cr, x, y, w, h, r)
+            shape(cr, x, y, w, h, r)
             dark = self.is_dark()
             if dark:
                 cr.set_source_rgba(0.145, 0.153, 0.172, 0.97)
@@ -1497,10 +1521,10 @@ class Dock(Gtk.Window):
             alpha = clamp(float(self.cfg['translucent_opacity']), 0, 1)
             k = min(1.0, alpha / 0.42)                     # shadow and sheen fade out with it
             for i in range(1, 5):
-                rounded_rect(cr, x - i + sdx, y - i + sdy, w + 2 * i, h + 2 * i, r + i)
+                shape(cr, x - i + sdx, y - i + sdy, w + 2 * i, h + 2 * i, r + i)
                 cr.set_source_rgba(0, 0, 0, 0.022 * k)
                 cr.fill()
-            rounded_rect(cr, x, y, w, h, r)
+            shape(cr, x, y, w, h, r)
             dark = self.is_dark()
             if dark:
                 cr.set_source_rgba(0.13, 0.14, 0.17, alpha)
@@ -1514,7 +1538,7 @@ class Dock(Gtk.Window):
             cr.set_source(g)
             cr.fill()
         if self.cfg['border']:
-            rounded_rect(cr, x + 0.5, y + 0.5, w - 1, h - 1, r)
+            shape(cr, x + 0.5, y + 0.5, w - 1, h - 1, r)
             cr.set_source_rgba(*self.border_rgb(), clamp(float(self.cfg['border_opacity']), 0, 1))
             cr.set_line_width(1)
             cr.stroke()
@@ -3060,7 +3084,8 @@ class SettingsWindow(Gtk.Window):
         self._switch(g, 'Unread counts and progress bars on icons', 'badges')
         self._switch(g, 'Show app name on hover', 'show_labels')
 
-        g = self._section(body, 'Border')
+        g = self._section(body, 'Shape & border')
+        shape = self._combo(g, 'Corner shape', 'corners', [('squircle', 'Squircle'), ('round', 'Rounded')])
         sw = self._switch(g, 'Show a border around the dock', 'border')
         col = self._color(g, 'Border color', 'border_color', 'Same as accent', self.dock.border_rgb)
         op = self._scale(g, 'Border opacity', 'border_opacity', 0, 1, 0.01, lambda v: f'{int(round(v * 100))}%')
@@ -3073,6 +3098,7 @@ class SettingsWindow(Gtk.Window):
             if key in (None, 'border', 'theme'):
                 framed = self.cfg['theme'] != 'transparent'
                 sw.set_sensitive(framed)
+                shape.set_sensitive(framed)
                 bg_op.set_sensitive(self.cfg['theme'] == 'translucent')
                 for w in (col, op):
                     w.set_sensitive(framed and bool(self.cfg['border']))

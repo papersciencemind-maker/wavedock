@@ -161,6 +161,28 @@ def bg_opacity(d):
     t.check('translucent opacity does not affect Matte', probe()[0] > 0.95)
 
 
+def corners(d):
+    out = {}
+    for shape in ('round', 'squircle'):
+        d.cfg.set('corners', shape, save=False)
+        for theme in ('translucent', 'matte'):
+            d.cfg.set('theme', theme, save=False)
+            d.cfg.set('translucent_opacity', 0.42, save=False)
+            out[shape, theme] = bytes(render(d, f'corners-{shape}-{theme}').get_data())
+            t.check(f'{shape} corners keep the {theme} border', pixel(d)[0] > 240)
+    t.check('squircle and rounded corners differ', all(
+        out['round', th] != out['squircle', th] for th in ('translucent', 'matte')))
+    # the shape must fill exactly its box and be symmetrical
+    s = cairo.ImageSurface(cairo.FORMAT_A8, 200, 64)
+    c = cairo.Context(s)
+    wd.squircle_rect(c, 0, 0, 200, 64)
+    ext = c.path_extents()
+    t.check('squircle fills its box', all(abs(a - b) < 0.01 for a, b in zip(ext, (0, 0, 200, 64))), ext)
+    t.check('squircle is symmetrical', all(
+        c.in_fill(x, y) == c.in_fill(200 - x, y) == c.in_fill(x, 64 - y)
+        for x in (1.3, 3.3, 6.3, 12.3) for y in (1.3, 3.3, 6.3, 12.3)))
+
+
 def border_accent(d):
     d.cfg.set('border_color', '', save=False)
     for hexa, rgb in (('#00ff00', (0, 1, 0)), ('#0000ff', (0, 0, 1))):
@@ -231,6 +253,7 @@ t.step(600, left)
 t.step(800, to_bottom)
 t.step(300, border)
 t.step(300, bg_opacity)
+t.step(300, corners)
 t.step(300, border_accent)
 t.step(300, scrolling)
 t.step(300, no_monitor)

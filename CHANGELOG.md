@@ -1,10 +1,13 @@
 # Changelog
 
+## 1.5.0 — 2026-12-18
+- **New:** squircle corners for the dock's background and border, the new default. Switch back to *Rounded* in *Settings → Appearance → Shape & border*.
+
 ## 1.4.0 — 2026-12-18
 - **New:** opacity slider for the Translucent background, in *Settings → Appearance → Style*, from fully clear to solid. The border keeps its own opacity.
 
 ## 1.3.0 — 2026-12-18
-- **New:** border around the dock's background: on/off, color and opacity, in *Settings → Appearance → Border*. By default the border uses your accent color. It applies to Translucent and Matte; True Transparent has no background to outline.
+- **New:** border around the dock's background: on/off, color and opacity, in *Settings → Appearance*. By default the border uses your accent color. It applies to Translucent and Matte; True Transparent has no background to outline.
 - **Fixed:** settings could change by themselves. Scrolling the Settings window with the pointer over a drop-down or slider changed its value. The wheel now only scrolls the page.
 - **Fixed:** errors when every monitor disappears for a moment (suspend, cable change).
 - **Fixed:** a dock started from *WaveDock Settings* now also restarts itself after a crash.
