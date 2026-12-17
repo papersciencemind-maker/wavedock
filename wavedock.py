@@ -35,7 +35,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkX11, GLib, Gio, GdkPixbuf, Wnck, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
-__version__ = '1.2.0'
+__version__ = '1.3.0'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -63,6 +63,9 @@ DEFAULTS = {
     'attention_reveal': False,  # briefly show the hidden dock when an app needs attention
     'color_scheme': 'auto',  # auto (follow Mint) | dark | light
     'accent': '',            # '' = system accent colour, else '#rrggbb'
+    'border': True,          # outline around the dock's background (not for True Transparent)
+    'border_color': '',      # '' = automatic (white on dark, black on light), else '#rrggbb'
+    'border_opacity': 0.24,  # 0..1
     'shortcuts': False,      # <mod>1..9 open/switch to dock items (opt-in)
     'shortcut_mod': '<Super>',
     'check_updates': True,   # ask GitHub once a day whether a newer release exists
@@ -726,7 +729,15 @@ class Dock(Gtk.Window):
 
     def _place_window(self):
         self.side = self.cfg['position'] if self.cfg['position'] in ('bottom', 'left', 'right') else 'bottom'
-        g = self.mon = self._monitor().get_geometry()
+        mon = self._monitor()
+        if mon is None:          # no monitor right now; 'monitor-added' calls us again
+            if getattr(self, 'mon', None) is not None:
+                return
+            g = Gdk.Rectangle()
+            g.width, g.height = 1024, 768
+        else:
+            g = mon.get_geometry()
+        self.mon = g
         if self.side == 'bottom':
             self.W = g.width
             ww, wh = g.width, self.H
@@ -1372,6 +1383,12 @@ class Dock(Gtk.Window):
         return True
 
     # ----- drawing ---------------------------------------------------------------
+    def border_rgb(self):
+        rgba = Gdk.RGBA()
+        if self.cfg['border_color'] and rgba.parse(self.cfg['border_color']):
+            return (rgba.red, rgba.green, rgba.blue)
+        return (1, 1, 1) if self.is_dark() else (0, 0, 0)
+
     def _accent(self):
         custom = self.cfg['accent']
         if custom:
@@ -1475,10 +1492,6 @@ class Dock(Gtk.Window):
             g.add_color_stop_rgba(1, 1, 1, 1, 0.0)
             cr.set_source(g)
             cr.fill()
-            rounded_rect(cr, x + 0.5, y + 0.5, w - 1, h - 1, r)
-            cr.set_source_rgba(*((1, 1, 1, 0.07) if dark else (0, 0, 0, 0.12)))
-            cr.set_line_width(1)
-            cr.stroke()
         else:                                              # translucent (frosted look)
             for i in range(1, 5):
                 rounded_rect(cr, x - i + sdx, y - i + sdy, w + 2 * i, h + 2 * i, r + i)
@@ -1497,8 +1510,9 @@ class Dock(Gtk.Window):
             g.add_color_stop_rgba(1, 1, 1, 1, 0.03)
             cr.set_source(g)
             cr.fill()
+        if self.cfg['border']:
             rounded_rect(cr, x + 0.5, y + 0.5, w - 1, h - 1, r)
-            cr.set_source_rgba(*((1, 1, 1, 0.24) if dark else (0, 0, 0, 0.14)))
+            cr.set_source_rgba(*self.border_rgb(), clamp(float(self.cfg['border_opacity']), 0, 1))
             cr.set_line_width(1)
             cr.stroke()
 
@@ -2905,6 +2919,15 @@ class SettingsWindow(Gtk.Window):
         g._row = 0
         return g
 
+    @staticmethod
+    def _no_scroll(widget):
+        """GTK changes combo boxes and sliders when the wheel turns over them, so scrolling
+        the page silently changed settings. Let the wheel scroll the page instead."""
+        def on_scroll(w, ev):
+            w.stop_emission_by_name('scroll-event')
+            return False          # carries on to the page's ScrolledWindow
+        widget.connect('scroll-event', on_scroll)
+
     def _row(self, g, text, widget, tip=None):
         lbl = Gtk.Label(label=text, xalign=0, hexpand=True)
         lbl.set_line_wrap(True)
@@ -2937,6 +2960,7 @@ class SettingsWindow(Gtk.Window):
         for cid, cname in choices:
             c.append(cid, cname)
         c.set_active_id(self.cfg[key])
+        self._no_scroll(c)
         c.connect('changed', lambda c: c.get_active_id() is not None and self.cfg.set(key, c.get_active_id()))
         return self._row(g, text, c, tip)
 
@@ -2945,6 +2969,7 @@ class SettingsWindow(Gtk.Window):
         sc.set_size_request(260, -1)
         sc.set_value(self.cfg[key])
         sc.set_value_pos(Gtk.PositionType.RIGHT)
+        self._no_scroll(sc)
         sc.connect('format-value', lambda s, v: fmt(v))
 
         def changed(s):
@@ -2952,6 +2977,32 @@ class SettingsWindow(Gtk.Window):
             self.cfg.set(key, int(round(v)) if integer else round(v, 2))
         sc.connect('value-changed', changed)
         return self._row(g, text, sc)
+
+    def _color(self, g, text, key, auto_label, auto_rgb):
+        """A colour button with an 'automatic' tick box; '' in the config means automatic."""
+        box = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        auto = Gtk.CheckButton.new_with_label(auto_label)
+        btn = Gtk.ColorButton()
+        rgba = Gdk.RGBA()
+        if not (self.cfg[key] and rgba.parse(self.cfg[key])):
+            rgba.red, rgba.green, rgba.blue = auto_rgb()
+            rgba.alpha = 1.0
+        btn.set_rgba(rgba)
+        auto.set_active(not self.cfg[key])
+        btn.set_sensitive(bool(self.cfg[key]))
+
+        def hexc():
+            c = btn.get_rgba()
+            return '#%02x%02x%02x' % tuple(int(round(v * 255)) for v in (c.red, c.green, c.blue))
+
+        def toggled(w):
+            btn.set_sensitive(not w.get_active())
+            self.cfg.set(key, '' if w.get_active() else hexc())
+        auto.connect('toggled', toggled)
+        btn.connect('color-set', lambda b: self.cfg.set(key, hexc()))
+        box.pack_start(auto, False, False, 0)
+        box.pack_start(btn, False, False, 0)
+        return self._row(g, text, box)
 
     def _build_behavior(self):
         body = self._page('behavior', 'Behavior')
@@ -2991,31 +3042,27 @@ class SettingsWindow(Gtk.Window):
         g = self._section(body, 'Style')
         self._combo(g, 'Background', 'theme', THEMES)
         self._combo(g, 'Colors', 'color_scheme', [('auto', 'Follow system'), ('dark', 'Dark'), ('light', 'Light')])
-        box = Gtk.Box(spacing=8, halign=Gtk.Align.END)
-        sys_sw = Gtk.CheckButton.new_with_label('System')
-        btn = Gtk.ColorButton()
-        rgba = Gdk.RGBA()
-        rgba.parse(self.cfg['accent'] or '#3584e4')
-        if not self.cfg['accent']:
-            r, gg, b = self.dock._accent()
-            rgba.red, rgba.green, rgba.blue, rgba.alpha = r, gg, b, 1.0
-        btn.set_rgba(rgba)
-        sys_sw.set_active(not self.cfg['accent'])
-        btn.set_sensitive(bool(self.cfg['accent']))
-
-        def hexc(c):
-            return '#%02x%02x%02x' % (int(c.red * 255), int(c.green * 255), int(c.blue * 255))
-
-        def sys_toggled(w):
-            btn.set_sensitive(not w.get_active())
-            self.cfg.set('accent', '' if w.get_active() else hexc(btn.get_rgba()))
-        sys_sw.connect('toggled', sys_toggled)
-        btn.connect('color-set', lambda b: self.cfg.set('accent', hexc(b.get_rgba())))
-        box.pack_start(sys_sw, False, False, 0)
-        box.pack_start(btn, False, False, 0)
-        self._row(g, 'Accent color', box)
+        self._color(g, 'Accent color', 'accent', 'System', self.dock._accent)
         self._switch(g, 'Unread counts and progress bars on icons', 'badges')
         self._switch(g, 'Show app name on hover', 'show_labels')
+
+        g = self._section(body, 'Border')
+        sw = self._switch(g, 'Show a border around the dock', 'border')
+        col = self._color(g, 'Border color', 'border_color', 'Automatic', self.dock.border_rgb)
+        op = self._scale(g, 'Border opacity', 'border_opacity', 0, 1, 0.01, lambda v: f'{int(round(v * 100))}%')
+        hint = self._hint(g, 'True Transparent has no background, so it has no border. '
+                             'Choose Translucent or Matte above to see it.')
+
+        def sync(key=None):
+            if key in (None, 'border', 'theme'):
+                framed = self.cfg['theme'] != 'transparent'
+                sw.set_sensitive(framed)
+                for w in (col, op):
+                    w.set_sensitive(framed and bool(self.cfg['border']))
+                hint.set_no_show_all(framed)
+                hint.set_visible(not framed)
+        self._sync_border = sync
+        sync()
 
         g = self._section(body, 'Size & zoom')
         self._scale(g, 'Icon size', 'icon_size', 24, 128, 2, lambda v: f'{int(v)} px', integer=True)
@@ -3131,6 +3178,7 @@ class SettingsWindow(Gtk.Window):
             self.sc_status.set_markup('<small>✓ Shortcuts are active.</small>')
 
     def _on_cfg(self, key):
+        self._sync_border(key)
         if key == 'pinned':
             self._fill_pins()
         elif key in ('shortcuts', 'shortcut_mod'):
@@ -3328,6 +3376,7 @@ def supervise():
     env = dict(os.environ, WAVEDOCK_SUPERVISED=str(os.getpid()))
     crashes = []
     child = None
+    args = sys.argv[1:]
 
     def stop(sig, frame):
         if child and child.poll() is None:
@@ -3336,7 +3385,8 @@ def supervise():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     while True:
-        child = subprocess.Popen([sys.executable, os.path.abspath(__file__)], env=env)
+        child = subprocess.Popen([sys.executable, os.path.abspath(__file__)] + args, env=env)
+        args = []                # after a crash, bring back just the dock
         rc = child.wait()
         if rc in (0, -signal.SIGTERM, -signal.SIGINT, -signal.SIGHUP, -signal.SIGKILL):
             return 0
@@ -3357,7 +3407,7 @@ def main():
     mark = os.environ.pop('WAVEDOCK_SUPERVISED', '')
     SUPERVISED = mark.isdigit() and int(mark) > 1 and int(mark) == os.getppid()   # 1.1 leaked '1'
     # Plain `wavedock` starts a small supervisor that restarts the dock after a crash.
-    if len(sys.argv) == 1 and not SUPERVISED and not os.environ.get('WAVEDOCK_NO_SUPERVISOR'):
+    if sys.argv[1:] in ([], ['--settings'], ['-s']) and not SUPERVISED and not os.environ.get('WAVEDOCK_NO_SUPERVISOR'):
         return supervise()
     if SUPERVISED:
         import faulthandler

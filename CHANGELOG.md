@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0 — 2026-12-18
+- **New:** border around the dock's background: on/off, color and opacity, in *Settings → Appearance → Border*. It applies to Translucent and Matte; True Transparent has no background to outline.
+- **Fixed:** settings could change by themselves. Scrolling the Settings window with the pointer over a drop-down or slider changed its value. The wheel now only scrolls the page.
+- **Fixed:** errors when every monitor disappears for a moment (suspend, cable change).
+- **Fixed:** a dock started from *WaveDock Settings* now also restarts itself after a crash.
+
 ## 1.2.0 — 2026-12-11
 - **New:** unread counts and progress bars on icons, for apps that publish them (Telegram, Discord and other Electron apps, Chromium downloads, …).
 - **New:** attention alerts. An icon bounces and glows when its app needs you. Optionally, the hidden dock can also peek out.

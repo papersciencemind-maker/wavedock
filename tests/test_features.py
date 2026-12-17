@@ -12,7 +12,7 @@ for name in ('wdtest', 'wdother'):
 os.environ['XDG_DATA_HOME'] = _data
 
 from harness import DockTest, wd  # noqa: E402
-from gi.repository import GLib, Gio, Gtk  # noqa: E402
+from gi.repository import GLib, Gio, Gtk, Gdk  # noqa: E402
 import cairo  # noqa: E402
 
 folder = tempfile.mkdtemp(prefix='stack-')
@@ -126,10 +126,79 @@ def left(d):
     t.check('update version compare', wd.version_tuple('1.10.0') > wd.version_tuple('1.9.2'))
 
 
+def pixel(d):
+    # colour of the top border line, in the middle of the dock
+    surf = render(d, 'border')
+    L = d._layout()
+    x = int(L.left + L.total / 2)
+    buf, stride = surf.get_data(), surf.get_stride()
+    best = (0, 0, 0)
+    for yy in range(int(L.pill_y) - 1, int(L.pill_y) + 2):
+        b, g, r, a = buf[yy * stride + x * 4: yy * stride + x * 4 + 4]
+        best = max(best, (r, g, b))
+    return best
+
+
+def to_bottom(d):
+    d.cfg.set('position', 'bottom', save=False)
+
+
+def border(d):
+    d.cursor_x, d.hover = None, 0.0
+    for theme in ('translucent', 'matte'):
+        d.cfg.set('theme', theme, save=False)
+        d.cfg.set('border', True, save=False)
+        d.cfg.set('border_color', '#ff0000', save=False)
+        d.cfg.set('border_opacity', 1.0, save=False)
+        full = pixel(d)
+        d.cfg.set('border_opacity', 0.3, save=False)
+        faint = pixel(d)
+        os.environ.get('WAVEDOCK_RENDER_DIR') and render(d, 'border-' + theme)
+        d.cfg.set('border', False, save=False)
+        off = pixel(d)
+        t.check(f'{theme}: border uses the chosen colour', full[0] > 240 and full[1] < 20, full)
+        t.check(f'{theme}: border opacity works', off[0] < faint[0] < full[0], (off, faint, full))
+
+
+def scrolling(d):
+    # wheel over every combo box and slider: nothing may change
+    win = d.settings_win
+    before = dict(d.cfg.data)
+    found = []
+
+    def walk(w):
+        if isinstance(w, (Gtk.ComboBox, Gtk.Scale)):
+            found.append(w)
+        if isinstance(w, Gtk.Container):
+            w.forall(walk)
+    walk(win)
+    for w in found:
+        for direction in (Gdk.ScrollDirection.DOWN, Gdk.ScrollDirection.UP, Gdk.ScrollDirection.UP):
+            ev = Gdk.Event.new(Gdk.EventType.SCROLL)
+            ev.window = win.get_window()
+            ev.direction = direction
+            ev.set_device(Gdk.Display.get_default().get_default_seat().get_pointer())
+            w.event(ev)
+    t.check('scrolling over settings never changes them', len(found) > 8 and dict(d.cfg.data) == before,
+            {k: (before[k], v) for k, v in d.cfg.data.items() if before[k] != v})
+
+
+def no_monitor(d):
+    real, d._monitor = d._monitor, lambda: None
+    d._place_window()                   # raised AttributeError in 1.2
+    d._monitor = real
+    d._place_window()
+    t.check('survives having no monitor for a moment', d.mon.width > 0)
+
+
 t.step(2000, items)
 t.step(400, badges)
 t.step(400, urgent)
 t.step(400, stack)
 t.step(500, activated)
 t.step(600, left)
+t.step(800, to_bottom)
+t.step(300, border)
+t.step(300, scrolling)
+t.step(300, no_monitor)
 t.run()
