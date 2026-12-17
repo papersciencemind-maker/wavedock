@@ -183,6 +183,43 @@ def corners(d):
         for x in (1.3, 3.3, 6.3, 12.3) for y in (1.3, 3.3, 6.3, 12.3)))
 
 
+def dots(d):
+    # the mark under a running, unfocused app must stand out on dark and on light wallpapers
+    d.cfg.set('border', False, save=False)
+    real = d._active_xid
+    d._active_xid = lambda: None
+    old = d.cfg['color_scheme']
+    worst, seps = {}, {}
+    for scheme in ('light', 'dark'):
+        d.cfg.set('color_scheme', scheme, save=False)
+        for theme, op in (('transparent', 0.42), ('matte', 0.42), ('translucent', 0.0), ('translucent', 0.1),
+                          ('translucent', 0.42), ('translucent', 0.6), ('translucent', 1.0)):
+            d.cfg.set('theme', theme, save=False)
+            d.cfg.set('translucent_opacity', op, save=False)
+            surf, L = render(d, f'dots-{scheme}-{theme}-{int(op * 100)}'), d._layout()
+            it, x0, w = next(s for s in L.slots if s[0].xids)
+            cx, cy = int(x0 + w / 2), int(d.H - d.margin - d.ind_h / 2)
+            for wall in (0, 255):
+                buf, stride, vals = surf.get_data(), surf.get_stride(), []
+                for yy in range(cy - 4, cy + 5):
+                    for xx in range(cx - 12, cx + 13):
+                        b, g, r, a = buf[yy * stride + xx * 4: yy * stride + xx * 4 + 4]
+                        vals.append(g + wall * (255 - a) / 255)
+                worst[scheme, theme, op, wall] = max(vals) - min(vals)
+                sx, sw = next((x, w) for o, x, w in L.slots if o.kind == 'separator')
+                yy, vals = int(d.H - d.margin - d.ind_h - d.S / 2), []
+                for xx in range(int(sx + sw / 2) - 5, int(sx + sw / 2) + 6):
+                    b, g, r, a = buf[yy * stride + xx * 4: yy * stride + xx * 4 + 4]
+                    vals.append(g + wall * (255 - a) / 255)
+                seps[scheme, theme, op, wall] = max(vals) - min(vals)
+    d._active_xid = real
+    d.cfg.set('color_scheme', old, save=False)
+    bad = {k: round(v) for k, v in worst.items() if v < 70}
+    t.check('running marks are visible in every theme, on any wallpaper', not bad, bad)
+    bad = {k: round(v) for k, v in seps.items() if v < 25}
+    t.check('separators are visible in every theme, on any wallpaper', not bad, bad)
+
+
 def border_accent(d):
     d.cfg.set('border_color', '', save=False)
     for hexa, rgb in (('#00ff00', (0, 1, 0)), ('#0000ff', (0, 0, 1))):
@@ -254,6 +291,7 @@ t.step(800, to_bottom)
 t.step(300, border)
 t.step(300, bg_opacity)
 t.step(300, corners)
+t.step(300, dots)
 t.step(300, border_accent)
 t.step(300, scrolling)
 t.step(300, no_monitor)

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.5.1 — 2026-12-18
+- **Fixed:** the marks under running apps could be invisible with the Translucent background in light mode, because they were dark on a see-through background. They are now white with a dark outline whenever the background is mostly see-through, as in True Transparent. Separators got the same fix.
+
 ## 1.5.0 — 2026-12-18
 - **New:** squircle corners for the dock's background and border, the new default. Switch back to *Rounded* in *Settings → Appearance → Shape & border*.
 

@@ -35,7 +35,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkX11, GLib, Gio, GdkPixbuf, Wnck, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
-__version__ = '1.5.0'
+__version__ = '1.5.1'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -1407,6 +1407,13 @@ class Dock(Gtk.Window):
         return True
 
     # ----- drawing ---------------------------------------------------------------
+    def see_through(self):
+        """True when the wallpaper, not the dock's background, decides what is readable.
+        Marks are then white with a dark outline, which shows up on any wallpaper."""
+        theme = self.cfg['theme']
+        return theme == 'transparent' or (
+            theme == 'translucent' and float(self.cfg['translucent_opacity']) < 0.6)
+
     def border_rgb(self):
         rgba = Gdk.RGBA()
         if self.cfg['border_color'] and rgba.parse(self.cfg['border_color']):
@@ -1477,7 +1484,7 @@ class Dock(Gtk.Window):
             if wins and it.target_presence > 0:
                 focused = any(win.get_xid() == active_xid and not win.is_minimized() for win in wins)
                 self._draw_indicator(cr, x0 + w / 2, base + self.ind_h / 2, len(wins), focused,
-                                     accent, theme == 'transparent', alpha)
+                                     accent, self.see_through(), alpha)
             if (self.cursor_x is not None and x0 - self.G / 2 <= self.cursor_x < x0 + w + self.G / 2
                     and it.target_presence > 0):
                 hover_slot = (it, x0, w, bounce)
@@ -1587,9 +1594,13 @@ class Dock(Gtk.Window):
     def _draw_separator(self, cr, cx, base, alpha):
         S = self.S
         x, y, w, h = self._map_rect(cx - 0.75, base - S * 0.85, 1.5, S * 0.7)
+        if self.see_through():
+            rounded_rect(cr, x - 1, y - 1, w + 2, h + 2, (min(w, h) + 2) / 2)
+            cr.set_source_rgba(0, 0, 0, 0.35 * alpha)
+            cr.fill()
         rounded_rect(cr, x, y, w, h, min(w, h) / 2)
-        if self.cfg['theme'] == 'transparent':
-            cr.set_source_rgba(1, 1, 1, 0.55 * alpha)
+        if self.see_through():
+            cr.set_source_rgba(1, 1, 1, 0.75 * alpha)
         elif self.is_dark():
             cr.set_source_rgba(1, 1, 1, 0.28 * alpha)
         else:
