@@ -90,7 +90,7 @@ wavedock --version
 Open them from the right-click menu → **Dock Settings…**:
 
 - **Behavior:** hide mode (always / when a window covers it / never), delays, screen edge, monitor, window previews, attention alerts, start at login
-- **Appearance:** background style, translucent opacity, light/dark, accent color, corner shape (squircle or rounded), border (on/off, color, opacity), badges, labels, icon size, spacing, zoom
+- **Appearance:** background style, translucent opacity, blur and its strength, light/dark, accent color, corner shape (squircle or rounded), border (on/off, color, opacity), badges, labels, icon size, spacing, zoom
 - **Dock Items:** add, remove and reorder apps, Trash, Show Desktop, separators and folder stacks
 - **Shortcuts:** turn on Super+1…9 and pick the key combination (needs `gir1.2-keybinder-3.0`, installed with the .deb)
 - **About:** version, update notice, log location
@@ -104,7 +104,7 @@ If the dock ever crashes, it restarts itself within a second. Crashes and warnin
 ## Notes and limitations
 
 - **Single-instance apps** (Thunderbird, for example) can't open a second window. When you click one on a workspace where it isn't running, WaveDock moves its existing window to your current workspace instead of switching you away.
-- **Translucent** is a frosted *look*: Cinnamon's compositor can't blur what's behind an X11 dock.
+- **Blur (Translucent)**: Cinnamon's compositor can't blur behind another program's window, so WaveDock blurs a picture of what was behind the dock when it appeared. Moving content behind it (video, scrolling) updates the next time the dock appears.
 - **Wayland** isn't supported, because window tracking relies on X11 (libwnck).
 - When the dock is set to always show, it floats over windows and doesn't reserve screen space.
 

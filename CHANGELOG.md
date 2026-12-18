@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.6.0 — 2026-12-18
+- **New:** blur for the Translucent background, with five strengths, in *Settings → Appearance → Style*. It is on by default. Cinnamon can't blur behind another program's window, so WaveDock takes a picture of what is behind the dock just before it appears, and shows that picture blurred. Video or scrolling behind the dock does not move inside the blur until the dock appears again.
+
 ## 1.5.1 — 2026-12-18
 - **Fixed:** the marks under running apps could be invisible with the Translucent background in light mode, because they were dark on a see-through background. They are now white with a dark outline whenever the background is mostly see-through, as in True Transparent. Separators got the same fix.
 

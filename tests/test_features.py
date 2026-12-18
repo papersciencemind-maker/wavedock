@@ -27,11 +27,17 @@ st = {}
 
 def render(d, name):
     """Draw the dock to an offscreen surface (exercises every drawing path)."""
+    import time
+    end = time.monotonic() + 2
+    while d._blank and time.monotonic() < end:     # let a pending screen read finish first
+        Gtk.main_iteration_do(False)
+        time.sleep(0.005)
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, int(d.get_allocated_width()), int(d.get_allocated_height()))
     cr = cairo.Context(surf)
     d._on_draw(d, cr)
     out = os.environ.get('WAVEDOCK_RENDER_DIR')
     if out:
+        os.makedirs(out, exist_ok=True)
         surf.write_to_png(os.path.join(out, f'{name}.png'))
     return surf
 
@@ -146,7 +152,8 @@ def bg_opacity(d):
         buf, stride = surf.get_data(), surf.get_stride()
         y = int(L.pill_y + d.pill_h / 2) * stride + int(L.left + 5) * 4
         return buf[y + 3] / 255, pixel(d)
-    for k, v in (('theme', 'translucent'), ('border', True), ('border_color', '#ff0000'), ('border_opacity', 1.0)):
+    for k, v in (('theme', 'translucent'), ('blur', False), ('border', True), ('border_color', '#ff0000'),
+                 ('border_opacity', 1.0)):
         d.cfg.set(k, v, save=False)
     res = {}
     for v in (0.0, 0.42, 1.0):
@@ -186,6 +193,7 @@ def corners(d):
 def dots(d):
     # the mark under a running, unfocused app must stand out on dark and on light wallpapers
     d.cfg.set('border', False, save=False)
+    d.cfg.set('blur', False, save=False)       # the rule is the same with blur; this measures see-through
     real = d._active_xid
     d._active_xid = lambda: None
     old = d.cfg['color_scheme']
@@ -218,6 +226,66 @@ def dots(d):
     t.check('running marks are visible in every theme, on any wallpaper', not bad, bad)
     bad = {k: round(v) for k, v in seps.items() if v < 25}
     t.check('separators are visible in every theme, on any wallpaper', not bad, bad)
+
+
+def fake_screen(x, y, w, h):
+    """Stand-in for the screen behind the dock: red on the left half, blue on the right."""
+    from gi.repository import GdkPixbuf
+    st['grabs'] = st.get('grabs', 0) + 1
+    pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, w, h)
+    pb.fill(0x0000ffff)
+    pb.new_subpixbuf(0, 0, w // 2, h).fill(0xff0000ff)
+    return pb
+
+
+def blur_setup(d):
+    st['real_grab'] = wd.grab_screen
+    wd.grab_screen = fake_screen
+    for k, v in (('theme', 'translucent'), ('translucent_opacity', 0.0), ('border', False),
+                 ('blur', True), ('blur_strength', 3), ('position', 'bottom')):
+        d.cfg.set(k, v, save=False)
+    d._backdrop_raw = d._backdrop = None
+    st['grabs'] = 0
+    d.refresh_backdrop()        # dock is on screen: blank frame, then capture
+    st['blank'] = d._blank
+
+
+def row(d, step=20):
+    d.hover = d.hover_target = 0.0
+    surf, L = render(d, 'blur'), d._layout()
+    buf, stride = surf.get_data(), surf.get_stride()
+    y = int(L.pill_y + 3) * stride                # above the icons: only the background
+    mid = int(d.W / 2)
+    return [tuple(buf[y + x * 4: y + x * 4 + 3][::-1]) for x in range(mid - 160, mid + 161, step)]
+
+
+def spread(d):
+    """How many pixels wide the red-to-blue edge behind the dock is smeared."""
+    return sum(1 for r, g, b in row(d, 1) if 25 < r < 230 and 25 < b < 230)
+
+
+def blur_check(d):
+    t.check('dock steps aside for one frame to read the screen', st['blank'] and not d._blank)
+    t.check('screen behind the dock is captured once', st['grabs'] == 1, st['grabs'])
+    px = row(d)
+    t.check('blur shows what is behind the dock', px[0][0] > 180 > px[0][2] and px[-1][2] > 180 > px[-1][0], px)
+    widths = {}
+    for k in (1, 2, 3, 4):
+        d.cfg.set('blur_strength', k, save=False)
+        widths[k] = spread(d)
+    t.check('edges behind the dock are blurred', widths[3] >= 30, widths)
+    t.check('each blur strength step blurs more', widths[1] < widths[2] < widths[3] < widths[4], widths)
+    t.check('changing strength does not re-read the screen', st['grabs'] == 1, st['grabs'])
+    d.cfg.set('blur', False, save=False)
+    off = row(d)
+    t.check('blur can be turned off', all(p == (0, 0, 0) or max(p) < 60 for p in off), off)
+    d.cfg.set('blur', True, save=False)
+    d.cfg.set('theme', 'matte', save=False)
+    t.check('blur only applies to Translucent', not d._blur_on())
+    d.cfg.set('theme', 'translucent', save=False)
+    wd.grab_screen = st['real_grab']
+    real = wd.grab_screen(0, 0, 64, 32)
+    t.check('reading the real screen works', real is not None and real.get_width() == 64)
 
 
 def border_accent(d):
@@ -292,6 +360,8 @@ t.step(300, border)
 t.step(300, bg_opacity)
 t.step(300, corners)
 t.step(300, dots)
+t.step(300, blur_setup)
+t.step(400, blur_check)
 t.step(300, border_accent)
 t.step(300, scrolling)
 t.step(300, no_monitor)

@@ -2,7 +2,7 @@
 from harness import DockTest
 
 t = DockTest('reveal', hide_mode='always', hide_delay=300)
-state = {}
+st = {}
 
 for side in ('bottom', 'left', 'right'):
     def place(d, side=side):
@@ -46,5 +46,30 @@ def setup(d):
     t.spawn_windows('revealapp', 2)
 
 
+def blur_hook(d):
+    # capture must happen at the moment of reveal, before any of the dock is drawn
+    calls = []
+    real = d._capture_backdrop
+    d._capture_backdrop = lambda: (calls.append(d.show_v), real())[1]
+    st['calls'] = calls
+    d.cfg.set('position', 'bottom', save=False)
+    d.cfg.set('theme', 'translucent', save=False)
+    d.cfg.set('blur', True, save=False)
+
+
+def blur_reveal(d):
+    t.warp(*t.edge_point())
+
+
+def blur_seen(d):
+    c = st['calls']
+    t.check('screen is read when the dock appears, before it is drawn', d.shown and len(c) == 1 and c[0] < 0.02, c)
+    t.check('blurred backdrop is ready', d._backdrop is not None)
+    t.warp(d.mon.x + d.mon.width / 2, d.mon.y + d.mon.height / 2)
+
+
 t.steps.insert(0, (setup, 2000))
+t.step(400, blur_hook)
+t.step(400, blur_reveal)
+t.step(400, blur_seen)
 t.run()

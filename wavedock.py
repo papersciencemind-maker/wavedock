@@ -35,7 +35,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkX11, GLib, Gio, GdkPixbuf, Wnck, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
-__version__ = '1.5.1'
+__version__ = '1.6.0'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -64,6 +64,8 @@ DEFAULTS = {
     'color_scheme': 'auto',  # auto (follow Mint) | dark | light
     'accent': '',            # '' = system accent colour, else '#rrggbb'
     'translucent_opacity': 0.42,  # background of the Translucent theme, 0..1 (not the border)
+    'blur': True,            # Translucent: blur what is behind the dock
+    'blur_strength': 3,      # 1 (light) .. 5 (strong)
     'corners': 'squircle',   # squircle | round: corner shape of the background and border
     'border': True,          # outline around the dock's background (not for True Transparent)
     'border_color': '',      # '' = same as the accent colour, else '#rrggbb'
@@ -112,6 +114,37 @@ def plug_name(screen, i):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', DeprecationWarning)
         return screen.get_monitor_plug_name(i)
+
+
+def grab_screen(x, y, w, h):
+    """What is on screen in this rectangle (root coordinates), as the compositor shows it."""
+    root = Gdk.get_default_root_window()
+    disp = Gdk.Display.get_default()
+    disp.error_trap_push()
+    try:
+        return Gdk.pixbuf_get_from_window(root, int(x), int(y), int(w), int(h))
+    except Exception:
+        return None
+    finally:
+        disp.error_trap_pop_ignored()
+
+
+def blur_pixbuf(pb, level):
+    """Fast, smooth blur: halve the picture `level`+1 times, then double it back up one step at
+    a time (each step blends neighbours). Returns a cairo surface at half the input size."""
+    sizes = [(pb.get_width(), pb.get_height())]
+    for _ in range(int(level) + 1):
+        w, h = sizes[-1]
+        nw, nh = (w // 2 if w >= 8 else w), (h // 2 if h >= 6 else h)   # a thin strip keeps
+        if (nw, nh) == (w, h):                                          # blurring along its length
+            break
+        sizes.append((nw, nh))
+    small = pb
+    for w, h in sizes[1:]:
+        small = small.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+    for w, h in reversed(sizes[1:-1]):
+        small = small.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+    return Gdk.cairo_surface_create_from_pixbuf(small, 1, None)
 
 
 def rounded_rect(cr, x, y, w, h, r):
@@ -621,6 +654,14 @@ class Dock(Gtk.Window):
         self._preview_leave = None
         self.preview = PreviewPopup(self)
         self.entries = LauncherEntries(self._on_entry_changed)
+        self._backdrop_raw = None          # screen behind the dock, captured when it appears
+        self._backdrop = None              # the same, blurred: (cairo surface, x scale, y scale)
+        self._blank = False                # draw nothing for a moment so the screen can be read
+        self._slide = (0.0, 0.0)
+        src = Gio.SettingsSchemaSource.get_default()
+        if src and src.lookup('org.cinnamon.desktop.background', True):
+            self._bg_settings = Gio.Settings.new('org.cinnamon.desktop.background')
+            self._bg_settings.connect('changed', lambda *a: GLib.timeout_add(700, self._refresh_once))
         self.stack = StackPopup(self)
         self.shortcuts = Shortcuts(self)
         self._trash_file = Gio.File.new_for_uri('trash:///')
@@ -651,10 +692,13 @@ class Dock(Gtk.Window):
         self.screen.connect('window-opened', self._on_window_opened)
         self.screen.connect('window-closed', self._on_window_closed)
         self.screen.connect('active-window-changed', self._on_active_window_changed)
-        self.screen.connect('active-workspace-changed', lambda *a: self.rebuild(instant=True))
+        self.screen.connect('active-workspace-changed', lambda *a: (self.rebuild(instant=True),
+                                                                    self.refresh_backdrop()))
         self.cfg.connect(self._on_cfg)
 
         self.rebuild(instant=True)
+        if self.shown:
+            self._capture_backdrop()       # not on screen yet, so this sees what is behind it
         self.show()
         self._apply_region(force=True)
         if self.cfg.first_run:
@@ -772,12 +816,16 @@ class Dock(Gtk.Window):
             self.win_x = g.x if self.side == 'left' else g.x + g.width - self.H
             self.win_y = g.y
         self.set_size_request(ww, wh)
+        self._win_size = (ww, wh)
         self.resize(ww, wh)
         self.move(self.win_x, self.win_y)
         if hasattr(self, 'preview'):
             self.preview.hide_preview()
         self._region_key = None
         self._update_icon_geometry()
+        if hasattr(self, '_backdrop'):
+            self._backdrop_raw = self._backdrop = None
+            self.refresh_backdrop()
         self.queue_draw()
 
     # ----- window tracking --------------------------------------------------
@@ -1066,6 +1114,11 @@ class Dock(Gtk.Window):
             self._place_window()
         elif key in ('color_scheme', 'accent'):
             self._on_theme_changed()
+        elif key in ('blur', 'theme', 'translucent_opacity'):
+            if self._blur_on() and self._backdrop_raw is None:
+                self.refresh_backdrop()
+        elif key == 'blur_strength':
+            self._blur_backdrop()
         elif key == 'attention':
             self.rebuild()
         elif key in ('shortcuts', 'shortcut_mod'):
@@ -1236,6 +1289,8 @@ class Dock(Gtk.Window):
                 self._edge_since = None
 
         changed = was_shown != self.shown
+        if self.shown and not was_shown and self.show_v < 0.02:
+            self._capture_backdrop()       # nothing of the dock is drawn yet
         self._update_stack(now, x, y, inside, in_preview)
         self._update_preview(now, x, y, self.shown and inside, in_preview)
         if not self.menu_open and not in_preview:     # wave stays frozen while in the preview
@@ -1407,9 +1462,72 @@ class Dock(Gtk.Window):
         return True
 
     # ----- drawing ---------------------------------------------------------------
+    # ----- blur behind the Translucent background ---------------------------------------
+    def _blur_on(self):
+        return self.cfg['theme'] == 'translucent' and bool(self.cfg['blur'])
+
+    def _capture_backdrop(self):
+        if not self._blur_on():
+            return
+        ww, wh = getattr(self, '_win_size', (0, 0))
+        if ww < 2 or wh < 2:
+            return
+        self._backdrop_raw = grab_screen(self.win_x, self.win_y, ww, wh)
+        self._blur_backdrop()
+
+    def _blur_backdrop(self):
+        pb = self._backdrop_raw
+        if pb is None:
+            self._backdrop = None
+        else:
+            surf = blur_pixbuf(pb, clamp(int(self.cfg['blur_strength']), 1, 5) + 2)
+            ww, wh = self._win_size
+            self._backdrop = (surf, ww / surf.get_width(), wh / surf.get_height())
+        self.queue_draw()
+
+    def refresh_backdrop(self):
+        """Re-read what is behind the dock. While the dock is on screen it has to step aside
+        for a moment (one blank frame) so it doesn't capture itself."""
+        if not self._blur_on():
+            return
+        if not (self.shown or self.show_v > 0.001) or not self.get_mapped():
+            self._backdrop_raw = self._backdrop = None   # captured at the next reveal
+            return
+        if self._blank:
+            return
+        self._blank = True
+        self.queue_draw()
+        GLib.timeout_add(120, self._finish_refresh)
+
+    def _finish_refresh(self):
+        self._capture_backdrop()
+        self._blank = False
+        self.queue_draw()
+        return False
+
+    def _refresh_once(self):
+        self.refresh_backdrop()
+        return False
+
+    def _paint_backdrop(self, cr, shape, x, y, w, h, r):
+        if not (self._blur_on() and self._backdrop):
+            return
+        surf, fx, fy = self._backdrop
+        cr.save()
+        shape(cr, x, y, w, h, r)
+        cr.clip()
+        cr.translate(-self._slide[0], -self._slide[1])   # the blur stays put while the dock slides
+        cr.scale(fx, fy)
+        cr.set_source_surface(surf, 0, 0)
+        cr.get_source().set_filter(cairo.FILTER_GOOD)
+        cr.get_source().set_extend(cairo.EXTEND_PAD)
+        cr.paint()
+        cr.restore()
+
     def see_through(self):
         """True when the wallpaper, not the dock's background, decides what is readable.
-        Marks are then white with a dark outline, which shows up on any wallpaper."""
+        Marks are then white with a dark outline, which shows up on any wallpaper. (A blurred
+        background is still the wallpaper, just softer, so the same rule applies.)"""
         theme = self.cfg['theme']
         return theme == 'transparent' or (
             theme == 'translucent' and float(self.cfg['translucent_opacity']) < 0.6)
@@ -1434,7 +1552,7 @@ class Dock(Gtk.Window):
         cr.set_source_rgba(0, 0, 0, 0)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
-        if self.show_v <= 0.001 and not self.shown:
+        if (self.show_v <= 0.001 and not self.shown) or self._blank:
             return False
         L = self._L = self._layout()
         S = self.S
@@ -1443,6 +1561,7 @@ class Dock(Gtk.Window):
         slide = (1 - ease) * (self.margin + self.pill_h + S * (self.Z - 1) * self.hover + 10)
         sx, sy = {'left': (-slide, 0), 'right': (slide, 0)}.get(self.side, (0, slide))
         cr.translate(sx, sy)
+        self._slide = (sx, sy)
 
         theme = self.cfg['theme']
         if theme != 'transparent' and L.slots:
@@ -1531,6 +1650,7 @@ class Dock(Gtk.Window):
                 shape(cr, x - i + sdx, y - i + sdy, w + 2 * i, h + 2 * i, r + i)
                 cr.set_source_rgba(0, 0, 0, 0.022 * k)
                 cr.fill()
+            self._paint_backdrop(cr, shape, x, y, w, h, r)
             shape(cr, x, y, w, h, r)
             dark = self.is_dark()
             if dark:
@@ -3090,6 +3210,9 @@ class SettingsWindow(Gtk.Window):
         self._combo(g, 'Background', 'theme', THEMES)
         bg_op = self._scale(g, 'Translucent background opacity', 'translucent_opacity', 0, 1, 0.01,
                             lambda v: f'{int(round(v * 100))}%')
+        blur_sw = self._switch(g, 'Blur what is behind (Translucent)', 'blur',
+                               tip='Shows a blurred picture of what was behind the dock when it appeared.')
+        blur_st = self._scale(g, 'Blur strength', 'blur_strength', 1, 5, 1, lambda v: f'{int(v)}', integer=True)
         self._combo(g, 'Colors', 'color_scheme', [('auto', 'Follow system'), ('dark', 'Dark'), ('light', 'Light')])
         self._color(g, 'Accent color', 'accent', 'System', self.dock._accent)
         self._switch(g, 'Unread counts and progress bars on icons', 'badges')
@@ -3106,11 +3229,13 @@ class SettingsWindow(Gtk.Window):
         def sync(key=None):
             if key == 'accent':
                 col.refresh()
-            if key in (None, 'border', 'theme'):
+            if key in (None, 'border', 'theme', 'blur'):
                 framed = self.cfg['theme'] != 'transparent'
                 sw.set_sensitive(framed)
                 shape.set_sensitive(framed)
                 bg_op.set_sensitive(self.cfg['theme'] == 'translucent')
+                blur_sw.set_sensitive(self.cfg['theme'] == 'translucent')
+                blur_st.set_sensitive(self.cfg['theme'] == 'translucent' and bool(self.cfg['blur']))
                 for w in (col, op):
                     w.set_sensitive(framed and bool(self.cfg['border']))
                 hint.set_no_show_all(framed)
