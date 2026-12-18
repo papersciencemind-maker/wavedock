@@ -306,6 +306,53 @@ def transparent_border(d):
     d.cfg.set('theme', 'translucent', save=False)
 
 
+def thickness(d):
+    # rows of border colour straight above the middle of the dock
+    for k, v in (('theme', 'matte'), ('border', True), ('border_color', '#ff0000'), ('border_opacity', 1.0)):
+        d.cfg.set(k, v, save=False)
+    d.hover = d.hover_target = 0.0
+    out = {}
+    for w in (1.0, 4.0):
+        d.cfg.set('border_width', w, save=False)
+        surf, L = render(d, f'width-{int(w)}'), d._layout()
+        buf, stride, x = surf.get_data(), surf.get_stride(), int(L.left + L.total / 2)
+        out[w] = sum(1 for y in range(int(L.pill_y) - 2, int(L.pill_y) + 10)
+                     if buf[y * stride + x * 4 + 2] > 200 and buf[y * stride + x * 4 + 1] < 80)
+    d.cfg.set('border_width', 1.0, save=False)
+    t.check('border thickness setting works', out[1.0] in (1, 2) and out[4.0] in (4, 5), out)
+
+
+def visible_rows(d):
+    d.open_settings('appearance')
+    win = d.settings_win
+
+    def shown():
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+        return {k: w.get_visible() and w._row_label.get_visible() for k, w in win._rows.items()}
+    d.cfg.set('theme', 'transparent', save=False)
+    d.cfg.set('border_transparent', False, save=False)
+    v = shown()
+    t.check('True Transparent, no border: only its border switch is shown',
+            v['border_transparent'] and not any(v[k] for k in v if k != 'border_transparent'), v)
+    d.cfg.set('border_transparent', True, save=False)
+    v = shown()
+    t.check('True Transparent with border: border options appear',
+            all(v[k] for k in ('corners', 'border_color', 'border_opacity', 'border_width'))
+            and not any(v[k] for k in ('bg_opacity', 'blur', 'blur_strength', 'border')), v)
+    d.cfg.set('theme', 'translucent', save=False)
+    d.cfg.set('blur', False, save=False)
+    v = shown()
+    t.check('Translucent: opacity and blur shown, strength hidden while blur is off',
+            v['bg_opacity'] and v['blur'] and not v['blur_strength'] and v['border'] and not v['border_transparent'], v)
+    d.cfg.set('blur', True, save=False)
+    d.cfg.set('theme', 'matte', save=False)
+    v = shown()
+    t.check('Matte: no translucent or blur options', not any(v[k] for k in ('bg_opacity', 'blur', 'blur_strength')), v)
+    d.cfg.set('border_transparent', False, save=False)
+    d.cfg.set('theme', 'translucent', save=False)        # window stays open for the scrolling test
+
+
 def border_accent(d):
     d.cfg.set('border_color', '', save=False)
     for hexa, rgb in (('#00ff00', (0, 1, 0)), ('#0000ff', (0, 0, 1))):
@@ -381,6 +428,8 @@ t.step(300, dots)
 t.step(300, blur_setup)
 t.step(400, blur_check)
 t.step(300, transparent_border)
+t.step(300, thickness)
+t.step(300, visible_rows)
 t.step(300, border_accent)
 t.step(300, scrolling)
 t.step(300, no_monitor)

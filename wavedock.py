@@ -74,7 +74,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkX11, GLib, Gio, GdkPixbuf, Wnck, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
-__version__ = '1.7.0'
+__version__ = '1.7.1'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -110,6 +110,7 @@ DEFAULTS = {
     'border_transparent': False,  # outline around the icons in True Transparent
     'border_color': '',      # '' = same as the accent colour, else '#rrggbb'
     'border_opacity': 0.24,  # 0..1
+    'border_width': 1.0,     # px
     'shortcuts': False,      # <mod>1..9 open/switch to dock items (opt-in)
     'shortcut_mod': '<Super>',
     'check_updates': True,   # ask GitHub once a day whether a newer release exists
@@ -1722,9 +1723,10 @@ class Dock(Gtk.Window):
             cr.fill()
         # True Transparent has no background: only the outline is drawn, if it is turned on
         if self.cfg['border_transparent' if theme == 'transparent' else 'border']:
-            shape(cr, x + 0.5, y + 0.5, w - 1, h - 1, r)
+            lw = clamp(float(self.cfg['border_width']), 0.5, 8)
+            shape(cr, x + lw / 2, y + lw / 2, w - lw, h - lw, max(0.0, r - lw / 2))  # stays inside the shape
             cr.set_source_rgba(*self.border_rgb(), clamp(float(self.cfg['border_opacity']), 0, 1))
-            cr.set_line_width(1)
+            cr.set_line_width(lw)
             cr.stroke()
 
     def _draw_icon(self, cr, it, x, y, size, scale, alpha, dim):
@@ -3152,7 +3154,21 @@ class SettingsWindow(Gtk.Window):
         g.attach(lbl, 0, g._row, 1, 1)
         g.attach(widget, 1, g._row, 1, 1)
         g._row += 1
+        widget._row_label = lbl
         return widget
+
+    @staticmethod
+    def _show_row(widget, visible):
+        """Show or hide a whole settings row (its label too). Hidden rows stay hidden when the
+        window is first shown."""
+        for w in (widget, getattr(widget, '_row_label', None)):
+            if w is None:
+                continue
+            w.set_no_show_all(not visible)
+            if visible:
+                w.show_all()
+            else:
+                w.hide()
 
     def _hint(self, g, markup):
         lbl = Gtk.Label(xalign=0)
@@ -3265,9 +3281,9 @@ class SettingsWindow(Gtk.Window):
         body = self._page('appearance', 'Appearance')
         g = self._section(body, 'Style')
         self._combo(g, 'Background', 'theme', THEMES)
-        bg_op = self._scale(g, 'Translucent background opacity', 'translucent_opacity', 0, 1, 0.01,
+        bg_op = self._scale(g, 'Background opacity', 'translucent_opacity', 0, 1, 0.01,
                             lambda v: f'{int(round(v * 100))}%')
-        blur_sw = self._switch(g, 'Blur what is behind (Translucent)', 'blur',
+        blur_sw = self._switch(g, 'Blur what is behind', 'blur',
                                tip='Shows a blurred picture of what was behind the dock when it appeared.')
         blur_st = self._scale(g, 'Blur strength', 'blur_strength', 1, 5, 1, lambda v: f'{int(v)}', integer=True)
         self._combo(g, 'Colors', 'color_scheme', [('auto', 'Follow system'), ('dark', 'Dark'), ('light', 'Light')])
@@ -3277,26 +3293,33 @@ class SettingsWindow(Gtk.Window):
 
         g = self._section(body, 'Shape & border')
         shape = self._combo(g, 'Corner shape', 'corners', [('squircle', 'Squircle'), ('round', 'Rounded')])
-        sw = self._switch(g, 'Show a border (Translucent and Matte)', 'border')
-        sw_t = self._switch(g, 'Show a border (True Transparent)', 'border_transparent')
+        sw = self._switch(g, 'Show a border', 'border')                    # Translucent, Matte
+        sw_t = self._switch(g, 'Show a border', 'border_transparent')      # True Transparent
         col = self._color(g, 'Border color', 'border_color', 'Same as accent', self.dock.border_rgb)
         op = self._scale(g, 'Border opacity', 'border_opacity', 0, 1, 0.01, lambda v: f'{int(round(v * 100))}%')
-        self._hint(g, 'Each background style has its own on/off switch; color and opacity are shared.')
+        bw = self._scale(g, 'Border thickness', 'border_width', 0.5, 6, 0.5,
+                         lambda v: f'{v:g} px')
+        self._rows = {'bg_opacity': bg_op, 'blur': blur_sw, 'blur_strength': blur_st, 'corners': shape,
+                      'border': sw, 'border_transparent': sw_t, 'border_color': col,
+                      'border_opacity': op, 'border_width': bw}
 
         def sync(key=None):
             if key == 'accent':
                 col.refresh()
             if key in (None, 'border', 'border_transparent', 'theme', 'blur'):
-                transparent = self.cfg['theme'] == 'transparent'
-                on = self.cfg['border_transparent' if transparent else 'border']
-                sw.set_sensitive(not transparent)
-                sw_t.set_sensitive(transparent)
-                shape.set_sensitive(not transparent or bool(on))
-                bg_op.set_sensitive(self.cfg['theme'] == 'translucent')
-                blur_sw.set_sensitive(self.cfg['theme'] == 'translucent')
-                blur_st.set_sensitive(self.cfg['theme'] == 'translucent' and bool(self.cfg['blur']))
-                for w in (col, op):
-                    w.set_sensitive(bool(on))
+                # only show what applies to the chosen background style
+                theme = self.cfg['theme']
+                transparent, translucent = theme == 'transparent', theme == 'translucent'
+                on = bool(self.cfg['border_transparent' if transparent else 'border'])
+                show = self._show_row
+                show(bg_op, translucent)
+                show(blur_sw, translucent)
+                show(blur_st, translucent and bool(self.cfg['blur']))
+                show(sw, not transparent)
+                show(sw_t, transparent)
+                show(shape, not transparent or on)     # no background and no border: no shape
+                for w in (col, op, bw):
+                    show(w, on)
         self._sync_border = sync
         sync()
 
