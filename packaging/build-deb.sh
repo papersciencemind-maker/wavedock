@@ -9,6 +9,7 @@ trap 'rm -rf "$BUILD"' EXIT
 PKG="$BUILD/wavedock_${VERSION}_all"
 
 install -Dm755 "$ROOT/wavedock.py"            "$PKG/usr/share/wavedock/wavedock.py"
+install -Dm644 "$ROOT/supervisor.py"          "$PKG/usr/share/wavedock/supervisor.py"
 install -Dm644 "$ROOT/data/wavedock.desktop"  "$PKG/usr/share/applications/wavedock.desktop"
 install -Dm644 "$ROOT/data/wavedock.svg"      "$PKG/usr/share/icons/hicolor/scalable/apps/wavedock.svg"
 install -Dm644 "$ROOT/LICENSE"                "$PKG/usr/share/doc/wavedock/copyright"

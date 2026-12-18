@@ -24,6 +24,45 @@ import signal
 import sys
 import time
 
+# --------------------------------------------------------------------------- crash-restart supervisor
+# Plain `wavedock` hands over to supervisor.py (next to this file), which runs the dock as a child
+# and restarts it after a crash. Handing over with exec happens before GTK is loaded and frees
+# everything this process used, so the always-running supervisor stays small.
+
+LOG_DIR = os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.cache'), 'wavedock')
+LOG_FILE = os.path.join(LOG_DIR, 'wavedock.log')
+SUPERVISOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'supervisor.py')
+
+
+def _open_log():
+    os.makedirs(LOG_DIR, exist_ok=True)
+    try:
+        if os.path.getsize(LOG_FILE) > 1_000_000:          # keep it small
+            os.replace(LOG_FILE, LOG_FILE + '.old')
+    except OSError:
+        pass
+    return open(LOG_FILE, 'a', buffering=1)
+
+
+def _supervision():
+    """(is this the supervised dock process, should this process start the supervisor)"""
+    # The supervisor marks its child with its own pid. Checking the parent pid means a marker
+    # inherited by some other program (older versions leaked it to launched apps) is ignored.
+    mark = os.environ.get('WAVEDOCK_SUPERVISED', '')
+    supervised = mark.isdigit() and int(mark) > 1 and int(mark) == os.getppid()   # 1.1 leaked '1'
+    become = (sys.argv[1:] in ([], ['--settings'], ['-s']) and not supervised
+              and not os.environ.get('WAVEDOCK_NO_SUPERVISOR') and os.path.exists(SUPERVISOR))
+    return supervised, become
+
+
+def _exec_supervisor():
+    os.execv(sys.executable, [sys.executable, SUPERVISOR, os.path.abspath(__file__)] + sys.argv[1:])
+
+
+if __name__ == '__main__' and _supervision()[1]:
+    _exec_supervisor()
+
+
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
@@ -35,7 +74,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkX11, GLib, Gio, GdkPixbuf, Wnck, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
-__version__ = '1.6.0'
+__version__ = '1.6.1'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -3550,60 +3589,12 @@ class WaveDockApp(Gtk.Application):
         Gtk.Application.do_shutdown(self)
 
 
-LOG_DIR = os.path.join(GLib.get_user_cache_dir(), 'wavedock')
-LOG_FILE = os.path.join(LOG_DIR, 'wavedock.log')
-
-
-def _open_log():
-    os.makedirs(LOG_DIR, exist_ok=True)
-    try:
-        if os.path.getsize(LOG_FILE) > 1_000_000:          # keep it small
-            os.replace(LOG_FILE, LOG_FILE + '.old')
-    except OSError:
-        pass
-    return open(LOG_FILE, 'a', buffering=1)
-
-
-def supervise():
-    """Run the dock in a child process and bring it back if it ever crashes."""
-    import subprocess
-    logf = _open_log()
-    env = dict(os.environ, WAVEDOCK_SUPERVISED=str(os.getpid()))
-    crashes = []
-    child = None
-    args = sys.argv[1:]
-
-    def stop(sig, frame):
-        if child and child.poll() is None:
-            child.terminate()
-        sys.exit(0)
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
-    while True:
-        child = subprocess.Popen([sys.executable, os.path.abspath(__file__)] + args, env=env)
-        args = []                # after a crash, bring back just the dock
-        rc = child.wait()
-        if rc in (0, -signal.SIGTERM, -signal.SIGINT, -signal.SIGHUP, -signal.SIGKILL):
-            return 0
-        now = time.monotonic()
-        crashes = [t for t in crashes if now - t < 120] + [now]
-        logf.write(f'{time.strftime("%F %T")} dock exited with code {rc}; restarting\n')
-        if len(crashes) >= 5:
-            logf.write(f'{time.strftime("%F %T")} crashed 5 times in 2 minutes; giving up\n')
-            return rc
-        time.sleep(1)
-
-
 def main():
     global SUPERVISED
-    # The supervisor marks its child with its own pid. Checking the parent pid means a marker
-    # inherited by some other program (older versions leaked it to launched apps) is ignored,
-    # and removing it keeps it out of the apps the dock starts.
-    mark = os.environ.pop('WAVEDOCK_SUPERVISED', '')
-    SUPERVISED = mark.isdigit() and int(mark) > 1 and int(mark) == os.getppid()   # 1.1 leaked '1'
-    # Plain `wavedock` starts a small supervisor that restarts the dock after a crash.
-    if sys.argv[1:] in ([], ['--settings'], ['-s']) and not SUPERVISED and not os.environ.get('WAVEDOCK_NO_SUPERVISOR'):
-        return supervise()
+    SUPERVISED, become = _supervision()
+    os.environ.pop('WAVEDOCK_SUPERVISED', None)   # keep it out of the apps the dock starts
+    if become:
+        _exec_supervisor()
     if SUPERVISED:
         import faulthandler
         logf = _open_log()

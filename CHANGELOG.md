@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.6.1 — 2026-12-18
+- **Improved:** the helper that restarts the dock after a crash now uses about 12 MB of memory instead of about 47 MB. It lives in its own small file (`supervisor.py`) and no longer loads GTK.
+
 ## 1.6.0 — 2026-12-18
 - **New:** blur for the Translucent background, with five strengths, in *Settings → Appearance → Style*. It is on by default. Cinnamon can't blur behind another program's window, so WaveDock takes a picture of what is behind the dock just before it appears, and shows that picture blurred (a smooth Gaussian blur of 6 to 48 pixels, with a little extra color, like frosted glass). Video or scrolling behind the dock does not move inside the blur until the dock appears again.
 

@@ -22,6 +22,7 @@ fi
 
 mkdir -p "$SHARE" "$BIN" "$APPS" "$ICONS" "$AUTO"
 install -m 755 "$HERE/wavedock.py" "$SHARE/wavedock.py"
+install -m 644 "$HERE/supervisor.py" "$SHARE/supervisor.py"
 install -m 644 "$HERE/data/wavedock.svg" "$ICONS/wavedock.svg"
 gtk-update-icon-cache -q "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 
