@@ -129,22 +129,35 @@ def grab_screen(x, y, w, h):
         disp.error_trap_pop_ignored()
 
 
-def blur_pixbuf(pb, level):
-    """Fast, smooth blur: halve the picture `level`+1 times, then double it back up one step at
-    a time (each step blends neighbours). Returns a cairo surface at half the input size."""
-    sizes = [(pb.get_width(), pb.get_height())]
-    for _ in range(int(level) + 1):
-        w, h = sizes[-1]
-        nw, nh = (w // 2 if w >= 8 else w), (h // 2 if h >= 6 else h)   # a thin strip keeps
-        if (nw, nh) == (w, h):                                          # blurring along its length
-            break
-        sizes.append((nw, nh))
-    small = pb
-    for w, h in sizes[1:]:
-        small = small.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
-    for w, h in reversed(sizes[1:-1]):
-        small = small.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
-    return Gdk.cairo_surface_create_from_pixbuf(small, 1, None)
+BLUR_RADII = {1: 6, 2: 12, 3: 20, 4: 32, 5: 48}     # blur strength -> blur radius in screen pixels
+
+
+def _box_pass(src, r, horizontal):
+    """One box-blur pass: the running average of 2r+1 shifted copies (edges repeat)."""
+    w, h = src.get_width(), src.get_height()
+    dst = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+    cr = cairo.Context(dst)
+    for i, off in enumerate(range(-r, r + 1)):
+        cr.set_source_surface(src, off if horizontal else 0, 0 if horizontal else off)
+        cr.get_source().set_extend(cairo.EXTEND_PAD)
+        cr.paint_with_alpha(1.0 / (i + 1))
+    return dst
+
+
+def blur_pixbuf(pb, radius):
+    """Smooth (near-Gaussian) blur of about `radius` screen pixels. The picture is first shrunk
+    so the blur needs only a few samples, blurred with three box passes each way (which together
+    make a Gaussian curve), and returned small: draw it scaled back up with a smooth filter."""
+    f = max(1.0, radius / 4.0)
+    sw, sh = max(4, int(round(pb.get_width() / f))), max(4, int(round(pb.get_height() / f)))
+    small = pb.scale_simple(sw, sh, GdkPixbuf.InterpType.BILINEAR)
+    small.saturate_and_pixelate(small, 1.25, False)     # a little extra colour, like frosted glass
+    surf = Gdk.cairo_surface_create_from_pixbuf(small, 1, None)
+    r = 2 if radius >= 4 else 1
+    for _ in range(3):
+        surf = _box_pass(surf, r, True)
+        surf = _box_pass(surf, r, False)
+    return surf
 
 
 def rounded_rect(cr, x, y, w, h, r):
@@ -1118,7 +1131,10 @@ class Dock(Gtk.Window):
             if self._blur_on() and self._backdrop_raw is None:
                 self.refresh_backdrop()
         elif key == 'blur_strength':
-            self._blur_backdrop()
+            if self._backdrop_raw is None:
+                self.refresh_backdrop()        # nothing captured yet: read the screen now
+            else:
+                self._blur_backdrop()
         elif key == 'attention':
             self.rebuild()
         elif key in ('shortcuts', 'shortcut_mod'):
@@ -1480,7 +1496,7 @@ class Dock(Gtk.Window):
         if pb is None:
             self._backdrop = None
         else:
-            surf = blur_pixbuf(pb, clamp(int(self.cfg['blur_strength']), 1, 5) + 2)
+            surf = blur_pixbuf(pb, BLUR_RADII[clamp(int(self.cfg['blur_strength']), 1, 5)])
             ww, wh = self._win_size
             self._backdrop = (surf, ww / surf.get_width(), wh / surf.get_height())
         self.queue_draw()
