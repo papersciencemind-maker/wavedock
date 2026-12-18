@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.7.0 — 2026-12-18
+- **New:** a border for True Transparent: an outline around the icons with no background, in *Settings → Appearance → Shape & border*. It has its own on/off switch (off by default), and uses the same color, opacity and corner shape as the other styles.
+
 ## 1.6.1 — 2026-12-18
 - **Improved:** the helper that restarts the dock after a crash now uses about 12 MB of memory instead of about 47 MB. It lives in its own small file (`supervisor.py`) and no longer loads GTK.
 

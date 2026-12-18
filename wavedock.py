@@ -74,7 +74,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkX11, GLib, Gio, GdkPixbuf, Wnck, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
-__version__ = '1.6.1'
+__version__ = '1.7.0'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -106,7 +106,8 @@ DEFAULTS = {
     'blur': True,            # Translucent: blur what is behind the dock
     'blur_strength': 3,      # 1 (light) .. 5 (strong)
     'corners': 'squircle',   # squircle | round: corner shape of the background and border
-    'border': True,          # outline around the dock's background (not for True Transparent)
+    'border': True,          # outline around the dock's background (Translucent, Matte)
+    'border_transparent': False,  # outline around the icons in True Transparent
     'border_color': '',      # '' = same as the accent colour, else '#rrggbb'
     'border_opacity': 0.24,  # 0..1
     'shortcuts': False,      # <mod>1..9 open/switch to dock items (opt-in)
@@ -1619,7 +1620,7 @@ class Dock(Gtk.Window):
         self._slide = (sx, sy)
 
         theme = self.cfg['theme']
-        if theme != 'transparent' and L.slots:
+        if L.slots and (theme != 'transparent' or self.cfg['border_transparent']):
             self._draw_pill(cr, L.left, L.pill_y, L.total, self.pill_h, theme)
 
         scale = self.get_scale_factor()
@@ -1698,7 +1699,7 @@ class Dock(Gtk.Window):
             g.add_color_stop_rgba(1, 1, 1, 1, 0.0)
             cr.set_source(g)
             cr.fill()
-        else:                                              # translucent (frosted look)
+        elif theme == 'translucent':                       # frosted look
             alpha = clamp(float(self.cfg['translucent_opacity']), 0, 1)
             k = min(1.0, alpha / 0.42)                     # shadow and sheen fade out with it
             for i in range(1, 5):
@@ -1719,7 +1720,8 @@ class Dock(Gtk.Window):
             g.add_color_stop_rgba(1, 1, 1, 1, 0.03 * k)
             cr.set_source(g)
             cr.fill()
-        if self.cfg['border']:
+        # True Transparent has no background: only the outline is drawn, if it is turned on
+        if self.cfg['border_transparent' if theme == 'transparent' else 'border']:
             shape(cr, x + 0.5, y + 0.5, w - 1, h - 1, r)
             cr.set_source_rgba(*self.border_rgb(), clamp(float(self.cfg['border_opacity']), 0, 1))
             cr.set_line_width(1)
@@ -3275,26 +3277,26 @@ class SettingsWindow(Gtk.Window):
 
         g = self._section(body, 'Shape & border')
         shape = self._combo(g, 'Corner shape', 'corners', [('squircle', 'Squircle'), ('round', 'Rounded')])
-        sw = self._switch(g, 'Show a border around the dock', 'border')
+        sw = self._switch(g, 'Show a border (Translucent and Matte)', 'border')
+        sw_t = self._switch(g, 'Show a border (True Transparent)', 'border_transparent')
         col = self._color(g, 'Border color', 'border_color', 'Same as accent', self.dock.border_rgb)
         op = self._scale(g, 'Border opacity', 'border_opacity', 0, 1, 0.01, lambda v: f'{int(round(v * 100))}%')
-        hint = self._hint(g, 'True Transparent has no background, so it has no border. '
-                             'Choose Translucent or Matte above to see it.')
+        self._hint(g, 'Each background style has its own on/off switch; color and opacity are shared.')
 
         def sync(key=None):
             if key == 'accent':
                 col.refresh()
-            if key in (None, 'border', 'theme', 'blur'):
-                framed = self.cfg['theme'] != 'transparent'
-                sw.set_sensitive(framed)
-                shape.set_sensitive(framed)
+            if key in (None, 'border', 'border_transparent', 'theme', 'blur'):
+                transparent = self.cfg['theme'] == 'transparent'
+                on = self.cfg['border_transparent' if transparent else 'border']
+                sw.set_sensitive(not transparent)
+                sw_t.set_sensitive(transparent)
+                shape.set_sensitive(not transparent or bool(on))
                 bg_op.set_sensitive(self.cfg['theme'] == 'translucent')
                 blur_sw.set_sensitive(self.cfg['theme'] == 'translucent')
                 blur_st.set_sensitive(self.cfg['theme'] == 'translucent' and bool(self.cfg['blur']))
                 for w in (col, op):
-                    w.set_sensitive(framed and bool(self.cfg['border']))
-                hint.set_no_show_all(framed)
-                hint.set_visible(not framed)
+                    w.set_sensitive(bool(on))
         self._sync_border = sync
         sync()
 

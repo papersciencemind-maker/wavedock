@@ -288,6 +288,24 @@ def blur_check(d):
     t.check('reading the real screen works', real is not None and real.get_width() == 64)
 
 
+def transparent_border(d):
+    for k, v in (('theme', 'transparent'), ('border_color', '#ff0000'), ('border_opacity', 1.0),
+                 ('border', True), ('border_transparent', False)):
+        d.cfg.set(k, v, save=False)
+    off = pixel(d)
+    d.cfg.set('border_transparent', True, save=False)
+    on = pixel(d)
+    t.check('True Transparent has no border until it is turned on', off[0] < 40, off)
+    t.check('True Transparent border can be turned on', on[0] > 240 and on[1] < 20, on)
+    d.hover = d.hover_target = 0.0
+    surf, L = render(d, 'transparent-border'), d._layout()
+    buf, stride = surf.get_data(), surf.get_stride()
+    y = int(L.pill_y + 3) * stride + int(L.left + L.total / 2) * 4      # inside, above the icons
+    t.check('True Transparent border adds no background', buf[y + 3] == 0, buf[y + 3])
+    d.cfg.set('border_transparent', False, save=False)
+    d.cfg.set('theme', 'translucent', save=False)
+
+
 def border_accent(d):
     d.cfg.set('border_color', '', save=False)
     for hexa, rgb in (('#00ff00', (0, 1, 0)), ('#0000ff', (0, 0, 1))):
@@ -362,6 +380,7 @@ t.step(300, corners)
 t.step(300, dots)
 t.step(300, blur_setup)
 t.step(400, blur_check)
+t.step(300, transparent_border)
 t.step(300, border_accent)
 t.step(300, scrolling)
 t.step(300, no_monitor)
