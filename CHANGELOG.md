@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.7.2 — 2026-12-18
+- **Fixed:** apps opened from the dock started in the folder the dock was started from. For example, a terminal opened in the WaveDock source folder after running `./install.sh`. The dock now always runs from your home folder.
+
 ## 1.7.1 — 2026-12-18
 - **New:** border thickness, from 0.5 to 6 px.
 - **Improved:** Settings only shows the options that apply. For example, blur appears only for Translucent, and the border color, opacity and thickness only while the border is on.

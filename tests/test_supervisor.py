@@ -48,8 +48,8 @@ def wait_child(pid, not_this=None, timeout=10):
     return None
 
 
-sup = subprocess.Popen([sys.executable, os.path.join(ROOT, 'wavedock.py')], env=env,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+sup = subprocess.Popen([sys.executable, os.path.join(ROOT, 'wavedock.py')], env=env, cwd=ROOT,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)    # started from the project
 try:
     child = wait_child(sup.pid)
     time.sleep(2.5)                                   # let the dock finish starting
@@ -58,6 +58,10 @@ try:
     check('supervisor does not load GTK', not has_gtk(sup.pid))
     check('supervisor stays small (< 20 MB)', mb < 20, f'{mb:.1f} MB')
     check('the dock itself does load GTK', child is not None and has_gtk(child))
+    home = os.path.realpath(os.path.expanduser('~'))
+    check('dock runs from the home folder, wherever it was started',
+          child is not None and os.path.realpath(f'/proc/{child}/cwd') == home
+          and os.path.realpath(f'/proc/{sup.pid}/cwd') == home, os.path.realpath(f'/proc/{child}/cwd'))
     os.kill(child, signal.SIGSEGV)                    # simulate a hard crash
     new = wait_child(sup.pid, not_this=child)
     check('dock is restarted after a crash', new is not None and new != child)

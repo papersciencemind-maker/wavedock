@@ -55,4 +55,8 @@ def supervise(dock, args):
 
 
 if __name__ == '__main__':
+    try:
+        os.chdir(os.path.expanduser('~'))      # apps the dock starts open in this folder
+    except OSError:
+        pass
     sys.exit(supervise(os.path.abspath(sys.argv[1]), sys.argv[2:]))

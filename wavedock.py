@@ -55,7 +55,17 @@ def _supervision():
     return supervised, become
 
 
+def _go_home():
+    """Apps started from the dock open in the dock's current folder (a terminal shows it), so
+    the dock must sit in the home folder, wherever it was started from."""
+    try:
+        os.chdir(os.path.expanduser('~'))
+    except OSError:
+        pass
+
+
 def _exec_supervisor():
+    _go_home()
     os.execv(sys.executable, [sys.executable, SUPERVISOR, os.path.abspath(__file__)] + sys.argv[1:])
 
 
@@ -74,7 +84,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkX11, GLib, Gio, GdkPixbuf, Wnck, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
-__version__ = '1.7.1'
+__version__ = '1.7.2'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -3616,6 +3626,7 @@ class WaveDockApp(Gtk.Application):
 
 def main():
     global SUPERVISED
+    _go_home()
     SUPERVISED, become = _supervision()
     os.environ.pop('WAVEDOCK_SUPERVISED', None)   # keep it out of the apps the dock starts
     if become:
