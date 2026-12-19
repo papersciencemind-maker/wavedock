@@ -84,7 +84,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkX11, GLib, Gio, GdkPixbuf, Wnck, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
-__version__ = '1.7.3'
+__version__ = '1.7.4'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -724,6 +724,7 @@ class Dock(Gtk.Window):
         self._slide = (0.0, 0.0)
         self._changed_at = 0.0             # when windows last started to animate (minimize, close...)
         self._settle_id = 0
+        self._stale_refreshes = []         # times the watcher re-read the screen (to back off)
         self._fx = None
         _src = Gio.SettingsSchemaSource.get_default()
         if _src and _src.lookup('org.cinnamon', True):
@@ -780,6 +781,7 @@ class Dock(Gtk.Window):
         self.shortcuts.apply()
         GLib.timeout_add(40, self._poll)
         GLib.timeout_add(250, lambda: self._check_overlap())
+        GLib.timeout_add(700, lambda: (self._check_backdrop(), True)[1])
         self.ensure_tick()
 
     # ----- window setup ---------------------------------------------------
@@ -1621,6 +1623,52 @@ class Dock(Gtk.Window):
         self._blank = False
         self.queue_draw()
         return False
+
+    def _backdrop_strip(self):
+        """A thin strip just above the dock's background, where the dock draws nothing while it
+        rests: (x, y, w, h) in window coordinates."""
+        L = self._layout_rest()
+        return tuple(int(v) for v in self._map_rect(L.rest_left + 8, L.pill_y - 12, max(1, L.rest_total - 16), 6))
+
+    def backdrop_stale(self):
+        """How different the screen just above the dock now is from the captured picture
+        (0-255, average per colour), or None when it can't be told right now."""
+        raw = self._backdrop_raw
+        if raw is None or self._blank:
+            return None
+        x, y, w, h = self._backdrop_strip()
+        if x < 0 or y < 0 or w < 2 or h < 1 or x + w > raw.get_width() or y + h > raw.get_height():
+            return None
+        now = grab_screen(self.win_x + x, self.win_y + y, w, h)
+        if now is None or now.get_width() != w or now.get_height() != h:
+            return None
+        old = raw.new_subpixbuf(x, y, w, h)
+        a, b = old.get_pixels(), now.get_pixels()
+        na, nb, sa, sb = old.get_n_channels(), now.get_n_channels(), old.get_rowstride(), now.get_rowstride()
+        total = n = 0
+        for row in range(h):
+            for col in range(0, w, 2):
+                i, j = row * sa + col * na, row * sb + col * nb
+                total += abs(a[i] - b[j]) + abs(a[i + 1] - b[j + 1]) + abs(a[i + 2] - b[j + 2])
+                n += 3
+        return total / max(1, n)
+
+    def _check_backdrop(self):
+        """Catch a picture taken while the screen was still changing (a window animating away,
+        a late redraw): if the screen around the dock no longer matches it, read it again."""
+        if not self._blur_on() or not self.shown or self.show_v < 0.99 or self._tick_id is not None:
+            return
+        if (self.hover > 0.01 or self.menu_open or self.dragging is not None or self.dnd_active
+                or self.preview.get_visible() or self.settle_left() > 0 or self._settle_id):
+            return
+        now = time.monotonic()
+        self._stale_refreshes = [t for t in self._stale_refreshes if now - t < 30]
+        if len(self._stale_refreshes) >= 3:
+            return                         # something behind keeps changing (a video?): leave it
+        diff = self.backdrop_stale()
+        if diff is not None and diff > 6:
+            self._stale_refreshes.append(now)
+            self.refresh_backdrop()
 
     def _refresh_once(self):
         self.refresh_backdrop()

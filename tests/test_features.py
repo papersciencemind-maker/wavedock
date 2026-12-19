@@ -288,6 +288,61 @@ def blur_check(d):
     t.check('reading the real screen works', real is not None and real.get_width() == 64)
 
 
+def stale_idle(d):
+    # earlier steps leave animations running (launch bounce...): wait for a dock at rest
+    import time
+    t.warp(d.mon.x + d.mon.width / 2, d.mon.y + d.mon.height / 3)   # pointer off the dock: no zoom
+    end = time.monotonic() + 0.5
+    while time.monotonic() < end:
+        Gtk.main_iteration_do(False)
+        time.sleep(0.01)
+    end = time.monotonic() + 5
+    while d._tick_id is not None and time.monotonic() < end:
+        Gtk.main_iteration_do(False)
+        time.sleep(0.01)
+    st['busy'] = [(getattr(i, 'name', '?'), {k: v for k, v in vars(i).items()
+                   if k in ('attention', 'bounce', 'launching', 'progress') and v}) for i in d.items]
+    st['idle'] = d._tick_id is None
+
+
+def stale_setup(d):
+    # real screen this time; the picture is read with the dock stepped aside
+    d.hover = d.hover_target = 0.0
+    d._stale_refreshes = []
+    d._changed_at = 0.0
+    d.refresh_backdrop()
+
+
+def stale_corrupt(d):
+    st['fresh'] = d.backdrop_stale()
+    d._backdrop_raw = d._backdrop_raw.copy()
+    d._backdrop_raw.fill(0xff00ffff)              # as if a window was caught half-way
+    st['seen'] = d.backdrop_stale()
+    st['tick'] = d._tick_id
+    d._check_backdrop()
+    st['refreshing'] = d._blank
+
+
+def stale_check(d):
+    t.check('blur picture matches the screen right after it is read',
+            st['fresh'] is not None and st['fresh'] < 3, (st['fresh'], st['idle'], [b for b in st['busy'] if b[1]], d.hover))
+    t.check('a stale blur picture is noticed', st['seen'] is not None and st['seen'] > 50, st['seen'])
+    t.check('a stale blur picture is read again', st['refreshing'], (st['refreshing'], st['tick']))
+    after = d.backdrop_stale()
+    t.check('after reading again it matches the screen', after is not None and after < 3, after)
+    # something behind that never stops changing: give up after 3 tries
+    n = 0
+    for _ in range(5):
+        d._blank = False
+        d._backdrop_raw.fill(0xff00ffff)
+        d._check_backdrop()
+        n += bool(d._blank)
+    d._blank = False
+    t.check('stops re-reading when the screen keeps changing', n == 2, n)
+    d._stale_refreshes = []
+    d.refresh_backdrop()
+
+
 def transparent_border(d):
     for k, v in (('theme', 'transparent'), ('border_color', '#ff0000'), ('border_opacity', 1.0),
                  ('border', True), ('border_transparent', False)):
@@ -427,6 +482,10 @@ t.step(300, corners)
 t.step(300, dots)
 t.step(300, blur_setup)
 t.step(400, blur_check)
+t.step(10, stale_idle)
+t.step(400, stale_setup)
+t.step(400, stale_corrupt)
+t.step(400, stale_check)
 t.step(300, transparent_border)
 t.step(300, thickness)
 t.step(300, visible_rows)

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.7.4 — 2026-12-19
+- **Fixed:** the Translucent blur could still keep a picture of a window that was caught half-way through closing or minimizing. While the dock is on screen, it now checks every moment whether the screen just above it still matches its picture. If not, it reads the screen again. It gives up for a while if something behind the dock keeps changing (a video, for example), so the dock doesn't keep blinking.
+
 ## 1.7.3 — 2026-12-19
 - **Fixed:** the Translucent blur could show a dark, half-faded window when you minimized windows or jumped to the desktop quickly. The dock now waits for Cinnamon's window animation to finish, then reads the screen behind it again. It follows the effect speed set in Cinnamon.
 
