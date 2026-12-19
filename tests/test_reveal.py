@@ -61,6 +61,36 @@ def blur_reveal(d):
     t.warp(*t.edge_point())
 
 
+def settle_start(d):
+    # dodge mode: a window that covered the dock goes away while its animation still runs
+    st['calls'].clear()
+    t.warp(d.mon.x + d.mon.width / 2, d.mon.y + d.mon.height / 2)
+    st['check'] = d._check_overlap
+    d._check_overlap = lambda: True          # the test decides what covers the dock
+    d.cfg.set('hide_mode', 'dodge', save=False)
+    d._overlap = True
+    d.shown = False
+    d.show_v = 0.0
+
+
+def settle_go(d):
+    d._overlap = False
+    d._screen_changing()
+    st['t0'] = d.settle_time()
+
+
+def settle_early(d):
+    t.check('dodge waits for window animations before appearing (blur on)', not d.shown and not st['calls'],
+            (d.shown, st['calls'], round(d.settle_left(), 3), d._blur_on(), d.force_show, d.peek_until))
+
+
+def settle_late(d):
+    c = st['calls']
+    t.check('then appears and reads the settled screen once', d.shown and len(c) == 1 and c[0] < 0.02, c)
+    d.cfg.set('hide_mode', 'always', save=False)
+    d._check_overlap = st['check']
+
+
 def blur_seen(d):
     c = st['calls']
     t.check('screen is read when the dock appears, before it is drawn', d.shown and len(c) == 1 and c[0] < 0.02, c)
@@ -72,4 +102,8 @@ t.steps.insert(0, (setup, 2000))
 t.step(400, blur_hook)
 t.step(400, blur_reveal)
 t.step(400, blur_seen)
+t.step(300, settle_start)
+t.step(200, settle_go)
+t.step(700, settle_early)
+t.step(10, settle_late)
 t.run()

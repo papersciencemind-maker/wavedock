@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.7.3 — 2026-12-19
+- **Fixed:** the Translucent blur could show a dark, half-faded window when you minimized windows or jumped to the desktop quickly. The dock now waits for Cinnamon's window animation to finish, then reads the screen behind it again. It follows the effect speed set in Cinnamon.
+
 ## 1.7.2 — 2026-12-18
 - **Fixed:** apps opened from the dock started in the folder the dock was started from. For example, a terminal opened in the WaveDock source folder after running `./install.sh`. The dock now always runs from your home folder.
 

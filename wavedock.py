@@ -84,7 +84,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkX11, GLib, Gio, GdkPixbuf, Wnck, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
-__version__ = '1.7.2'
+__version__ = '1.7.3'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -722,6 +722,12 @@ class Dock(Gtk.Window):
         self._backdrop = None              # the same, blurred: (cairo surface, x scale, y scale)
         self._blank = False                # draw nothing for a moment so the screen can be read
         self._slide = (0.0, 0.0)
+        self._changed_at = 0.0             # when windows last started to animate (minimize, close...)
+        self._settle_id = 0
+        self._fx = None
+        _src = Gio.SettingsSchemaSource.get_default()
+        if _src and _src.lookup('org.cinnamon', True):
+            self._fx = Gio.Settings.new('org.cinnamon')
         src = Gio.SettingsSchemaSource.get_default()
         if src and src.lookup('org.cinnamon.desktop.background', True):
             self._bg_settings = Gio.Settings.new('org.cinnamon.desktop.background')
@@ -757,7 +763,11 @@ class Dock(Gtk.Window):
         self.screen.connect('window-closed', self._on_window_closed)
         self.screen.connect('active-window-changed', self._on_active_window_changed)
         self.screen.connect('active-workspace-changed', lambda *a: (self.rebuild(instant=True),
-                                                                    self.refresh_backdrop()))
+                                                                    self._screen_changing(),
+                                                                    self._refresh_after_settle()))
+        # anything that starts a window animation: the blur must not capture it half-way
+        for sig in ('window-closed', 'active-window-changed', 'showing-desktop-changed'):
+            self.screen.connect(sig, lambda *a: self._screen_changing())
         self.cfg.connect(self._on_cfg)
 
         self.rebuild(instant=True)
@@ -769,7 +779,7 @@ class Dock(Gtk.Window):
             self.peek_until = time.monotonic() + 2.5
         self.shortcuts.apply()
         GLib.timeout_add(40, self._poll)
-        GLib.timeout_add(250, self._check_overlap)
+        GLib.timeout_add(250, lambda: self._check_overlap())
         self.ensure_tick()
 
     # ----- window setup ---------------------------------------------------
@@ -1329,7 +1339,10 @@ class Dock(Gtk.Window):
 
         was_shown = self.shown
         mode = self.cfg['hide_mode']
-        keep = (mode == 'never' or (mode == 'dodge' and not self._overlap) or self.force_show > 0
+        dodge_clear = mode == 'dodge' and not self._overlap
+        if dodge_clear and not self.shown and self._blur_on() and self.settle_left(now) > 0:
+            dodge_clear = False        # let the minimize/close animation finish before appearing
+        keep = (mode == 'never' or dodge_clear or self.force_show > 0
                 or self.menu_open or self.dragging is not None or self.dnd_active
                 or now < self.peek_until)
         if keep:
@@ -1358,6 +1371,7 @@ class Dock(Gtk.Window):
         changed = was_shown != self.shown
         if self.shown and not was_shown and self.show_v < 0.02:
             self._capture_backdrop()       # nothing of the dock is drawn yet
+            self._refresh_after_settle()   # windows still animating: read it again once they stop
         self._update_stack(now, x, y, inside, in_preview)
         self._update_preview(now, x, y, self.shown and inside, in_preview)
         if not self.menu_open and not in_preview:     # wave stays frozen while in the preview
@@ -1551,6 +1565,42 @@ class Dock(Gtk.Window):
             ww, wh = self._win_size
             self._backdrop = (surf, ww / surf.get_width(), wh / surf.get_height())
         self.queue_draw()
+
+    def settle_time(self):
+        """How long Cinnamon's window animations take (minimize, close, workspace switch)."""
+        fx = self._fx
+        if fx is None:
+            return 0.45
+        try:
+            if not fx.get_boolean('desktop-effects'):
+                return 0.1
+            return {0: 0.75, 1: 0.45, 2: 0.3}.get(fx.get_int('window-effect-speed'), 0.45)
+        except Exception:
+            return 0.45
+
+    def settle_left(self, now=None):
+        now = time.monotonic() if now is None else now
+        return self._changed_at + self.settle_time() - now
+
+    def _screen_changing(self):
+        self._changed_at = time.monotonic()
+
+    def _refresh_after_settle(self):
+        """Read the screen again once the current window animations are over."""
+        left = self.settle_left()
+        if left <= 0 or not self._blur_on():
+            return
+        if self._settle_id:
+            GLib.source_remove(self._settle_id)
+
+        def go():
+            self._settle_id = 0
+            if self.settle_left() > 0:                # something else started animating meanwhile
+                self._refresh_after_settle()
+            else:
+                self.refresh_backdrop()
+            return False
+        self._settle_id = GLib.timeout_add(int(left * 1000) + 30, go)
 
     def refresh_backdrop(self):
         """Re-read what is behind the dock. While the dock is on screen it has to step aside
