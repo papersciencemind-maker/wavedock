@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.8.2 — 2026-12-29
+- **New:** the dock's menus and settings window in Tiếng Việt, 日本語, 中文 and 한국어. The language is the one chosen in MacMint, or the system's without MacMint.
+- **Changed:** the three looks are called Clear, Frosted and Solid, as in the other apps of the family (they were True Transparent, Translucent and Matte). Your settings stay as they are.
+
+## 1.8.1 — 2026-12-29
+- **Changed:** with FrameDeck's screen frame on, the settings window hides what the frame decides by itself (background, colors, border, distance from the edge) and says so.
+
+## 1.8.0 — 2026-12-29
+- **New:** Monitor → “Every monitor” puts a dock on each screen.
+
+## 1.7.8 — 2026-12-28
+- **Changed:** in the Frame theme, FrameDeck casts one shadow round the frame and the dock together (the dock says where it is); with an older FrameDeck the dock still draws its own.
+
+## 1.7.7 — 2026-12-28
+- **Added:** in the Frame theme the dock casts the same shadow as the frame.
+
+## 1.7.6 — 2026-12-28
+- **Changed:** follows FrameDeck 0.2, whose frame no longer has a side bar.
+
+## 1.7.5 — 2026-12-28
+- **New:** with FrameDeck's screen frame on (MacMint's Frame theme) and the dock at the bottom, the dock is a tab that rises out of the frame, in the frame's colours and corner shape. It goes back to your own look when the frame is off.
+
 ## 1.7.4 — 2026-12-19
 - **Fixed:** the Translucent blur could still keep a picture of a window that was caught half-way through closing or minimizing. While the dock is on screen, it now checks every moment whether the screen just above it still matches its picture. If not, it reads the screen again. It gives up for a while if something behind the dock keeps changing (a video, for example), so the dock doesn't keep blinking.
 

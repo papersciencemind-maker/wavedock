@@ -13,6 +13,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 _cfg_dir = tempfile.mkdtemp(prefix='wavedock-test-')
 os.environ['WAVEDOCK_CONFIG_DIR'] = _cfg_dir
 os.environ['XDG_CACHE_HOME'] = os.path.join(_cfg_dir, 'cache')
+# not the real MacMint and FrameDeck settings: they change the dock's language and look
+os.environ['XDG_CONFIG_HOME'] = os.path.join(_cfg_dir, 'config')
+os.environ['LC_ALL'] = os.environ.get('WAVEDOCK_TEST_LANG', 'en_US.UTF-8')
 
 import wavedock as wd  # noqa: E402
 from gi.repository import GLib, Gdk  # noqa: E402

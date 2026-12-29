@@ -5,7 +5,7 @@
 WaveDock — a fluid, workspace-aware dock for Linux Mint Cinnamon (X11).
 
   * Parabolic "wave" magnification with a container that breathes with it
-  * True-transparent / translucent / matte surfaces
+  * Clear / frosted / solid surfaces
   * Strict per-workspace isolation: only this workspace's windows count
   * Click on an app that only runs elsewhere -> new window HERE
   * Always-hide overlay, revealed only by touching the bottom screen edge
@@ -18,6 +18,7 @@ Run:      python3 wavedock.py              (start the dock)
 import json
 import math
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -84,7 +85,10 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Gtk, Gdk, GdkX11, GLib, Gio, GdkPixbuf, Wnck, Pango, PangoCairo  # noqa: E402
 import cairo  # noqa: E402
 
-__version__ = '1.7.4'
+import wavedock_i18n as i18n  # noqa: E402
+from wavedock_i18n import tr  # noqa: E402
+
+__version__ = '1.8.2'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -92,12 +96,13 @@ CONFIG_DIR = os.environ.get('WAVEDOCK_CONFIG_DIR') or os.path.join(GLib.get_user
 CONFIG_FILE = os.path.join(CONFIG_DIR, 'config.json')
 AUTOSTART_FILE = os.path.join(GLib.get_user_config_dir(), 'autostart', 'wavedock.desktop')
 
-THEMES = [('transparent', 'True Transparent'), ('translucent', 'Translucent'), ('matte', 'Matte')]
+# the names are the ones every app of the family uses for the same look; the keys stay as they were
+THEMES = [('transparent', 'Clear'), ('translucent', 'Frosted'), ('matte', 'Solid')]
 
 DEFAULTS = {
     'hide_mode': 'always',   # always | dodge (hide when a window covers it) | never
     'position': 'bottom',    # bottom | left | right
-    'monitor': '',           # connector name (e.g. eDP-1); '' = primary monitor
+    'monitor': '',           # connector name (e.g. eDP-1); '' = primary monitor; 'all' = one on each
     'hide_delay': 350,       # ms the pointer must be gone before hiding
     'reveal_delay': 0,       # ms the pointer must rest on the bottom edge before revealing
     'theme': 'transparent',
@@ -112,12 +117,12 @@ DEFAULTS = {
     'attention_reveal': False,  # briefly show the hidden dock when an app needs attention
     'color_scheme': 'auto',  # auto (follow Mint) | dark | light
     'accent': '',            # '' = system accent colour, else '#rrggbb'
-    'translucent_opacity': 0.42,  # background of the Translucent theme, 0..1 (not the border)
-    'blur': True,            # Translucent: blur what is behind the dock
+    'translucent_opacity': 0.42,  # background of the Frosted look, 0..1 (not the border)
+    'blur': True,            # Frosted: blur what is behind the dock
     'blur_strength': 3,      # 1 (light) .. 5 (strong)
     'corners': 'squircle',   # squircle | round: corner shape of the background and border
-    'border': True,          # outline around the dock's background (Translucent, Matte)
-    'border_transparent': False,  # outline around the icons in True Transparent
+    'border': True,          # outline around the dock's background (Frosted, Solid)
+    'border_transparent': False,  # outline around the icons in the Clear look
     'border_color': '',      # '' = same as the accent colour, else '#rrggbb'
     'border_opacity': 0.24,  # 0..1
     'border_width': 1.0,     # px
@@ -557,11 +562,11 @@ class DockItem:
     @property
     def name(self):
         if self.kind == 'trash':
-            return 'Trash'
+            return tr('Trash')
         if self.kind == 'desktop':
-            return 'Show Desktop'
+            return tr('Show Desktop')
         if self.kind == 'separator':
-            return 'Separator'
+            return tr('Separator')
         if self.kind == 'folder':
             return os.path.basename(folder_path(self.key).rstrip('/')) or folder_path(self.key)
         if self.info:
@@ -658,6 +663,117 @@ class IconCache:
         return surf, w / scale, h / scale
 
 
+FRAME_EDGE = 10                  # how thick FrameDeck draws the screen frame
+
+
+class FrameLook:
+    """FrameDeck's screen frame (the Frame theme): when it is on and the dock is at the
+    bottom, the dock is a tab of that frame, in its colours, and draws the frame's bottom
+    line itself (so that the line does not cross the tab)."""
+
+    def __init__(self, on_change):
+        self.on_change = on_change
+        self.look = None
+        conf = GLib.get_user_config_dir()
+        self.dir = os.path.join(conf, 'framedeck')
+        self.flag = os.path.join(self.dir, 'dock')
+        self.files = {'palette': os.path.join(self.dir, 'palette.json'),
+                      'corners': os.path.join(conf, 'macmint', 'config.json'),
+                      'screens': os.path.join(conf, 'macmint', 'screens.json')}
+        schema = Gio.SettingsSchemaSource.get_default().lookup('org.cinnamon', True)
+        self.cinnamon = Gio.Settings.new('org.cinnamon') if schema else None
+        self.monitors = []
+        if self.cinnamon is not None:
+            self.cinnamon.connect('changed::enabled-extensions', self._changed)
+            for path in self.files.values():
+                m = Gio.File.new_for_path(path).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+                m.connect('changed', self._changed)
+                self.monitors.append(m)
+        self._pending = 0
+        self.read()
+
+    def _changed(self, *a):
+        if not self._pending:
+            self._pending = GLib.timeout_add(200, self._apply)
+
+    def _apply(self):
+        self._pending = 0
+        before = self.look
+        self.read()
+        if before != self.look:
+            self.on_change()
+        return False
+
+    def read(self):
+        self.look = None
+        if self.cinnamon is None or 'framedeck@macmint' not in self.cinnamon.get_strv('enabled-extensions'):
+            return
+        try:
+            with open(self.files['palette']) as f:
+                p = json.load(f)
+            colours = {}
+            for name in ('surface', 'soft', 'accent'):
+                v = p[name]
+                colours[name] = tuple(int(v[i:i + 2], 16) / 255 for i in (1, 3, 5))
+            colours['dark'] = p['mode'] == 'dark'
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        try:
+            with open(self.files['corners']) as f:
+                c = json.load(f)
+        except (OSError, ValueError):
+            c = {}
+        colours['radius'] = clamp(float(c.get('corner_radius', 20)), 0, 25)
+        colours['squircle'] = c.get('squircle', True) is not False
+        colours['shadow'] = clamp(float(c.get('frame_shadow', 45)), 0, 100)
+        try:
+            with open(self.files['screens']) as f:
+                colours['everywhere'] = json.load(f).get('frame_all', True) is not False
+        except (OSError, ValueError, AttributeError):
+            colours['everywhere'] = True
+        self.look = colours
+
+    def claim(self, mine, everywhere=False):
+        """Tell the frame that the bottom line is the dock's (or no longer)."""
+        try:
+            if mine:
+                os.makedirs(self.dir, exist_ok=True)
+                with open(self.flag, 'w') as f:
+                    f.write(f'{os.getpid()} all' if everywhere else str(os.getpid()))
+            elif os.path.exists(self.flag):
+                os.remove(self.flag)
+        except OSError as e:
+            log('frame flag:', e)
+
+
+def frame_run(name):
+    return os.path.join(GLib.get_user_runtime_dir(), 'framedeck', name)
+
+
+def frame_casts():
+    return os.path.exists(frame_run('casts'))
+
+
+def frame_report(rect, screen=''):
+    """screen: the name of an extra dock's screen; each dock leaves a file of its own."""
+    name = 'wavedock' + ('-' + re.sub(r'[^A-Za-z0-9_-]', '_', screen) if screen else '')
+    try:
+        if rect is None:
+            os.remove(frame_run(name + '.tab'))
+            return
+        os.makedirs(frame_run(''), mode=0o700, exist_ok=True)
+        with open(frame_run(name + '.new'), 'w') as f:
+            json.dump(dict(zip(('x', 'y', 'width', 'height'), rect), sides='b', pid=os.getpid()), f)
+        os.replace(frame_run(name + '.new'), frame_run(name + '.tab'))
+    except OSError:
+        pass
+
+
+def frame_quarter(p):
+    return [(max(0.0, math.cos(math.pi / 2 * i / 16)) ** p,
+             max(0.0, math.sin(math.pi / 2 * i / 16)) ** p) for i in range(17)]
+
+
 class Layout:
     __slots__ = ('slots', 'left', 'total', 'rest_left', 'rest_total', 'top', 'pill_y')
 
@@ -665,9 +781,12 @@ class Layout:
 # --------------------------------------------------------------------------- the dock
 
 class Dock(Gtk.Window):
-    def __init__(self, app):
+    def __init__(self, app, screen_name=''):
         super().__init__(application=app, type=Gtk.WindowType.TOPLEVEL)
         self.app = app
+        # an extra dock for one more screen ("every monitor"): no shortcuts or settings of its own
+        self.screen_name = screen_name
+        self._gone = False
         self.cfg = app.cfg
         self.apps = AppIndex()
         self.apps.on_changed = self._on_apps_changed
@@ -750,9 +869,11 @@ class Dock(Gtk.Window):
             self._scheme_settings.connect('changed::color-scheme', lambda *a: self._on_theme_changed())
         Gtk.Settings.get_default().connect('notify::gtk-theme-name', lambda *a: self._on_theme_changed())
 
+        self.frame = FrameLook(self._on_frame_changed)
         self._setup_window()
         self._compute_metrics()
         self._place_window()
+        self._claim()
 
         Wnck.set_client_type(Wnck.ClientType.PAGER)
         Wnck.set_default_icon_size(128)
@@ -778,11 +899,16 @@ class Dock(Gtk.Window):
         self._apply_region(force=True)
         if self.cfg.first_run:
             self.peek_until = time.monotonic() + 2.5
-        self.shortcuts.apply()
-        GLib.timeout_add(40, self._poll)
-        GLib.timeout_add(250, lambda: self._check_overlap())
-        GLib.timeout_add(700, lambda: (self._check_backdrop(), True)[1])
+        if not self.screen_name:
+            self.shortcuts.apply()
+        GLib.timeout_add(40, lambda: not self._gone and self._poll())
+        GLib.timeout_add(250, lambda: not self._gone and self._check_overlap())
+        GLib.timeout_add(700, lambda: not self._gone and (self._check_backdrop(), True)[1])
         self.ensure_tick()
+
+    def _claim(self):
+        if not self.screen_name:
+            self.frame.claim(self._framed() is not None, self.cfg['monitor'] == 'all')
 
     # ----- window setup ---------------------------------------------------
     def _setup_window(self):
@@ -832,15 +958,33 @@ class Dock(Gtk.Window):
         self.pad_top = round(S * 0.16)
         self.ind_h = max(8, round(S * 0.18))
         self.pill_h = S + self.pad_top + self.ind_h
-        self.margin = int(c['bottom_margin'])
+        self.margin = FRAME_EDGE + 3 if self._framed() else int(c['bottom_margin'])
         self.label_room = 40 if c['show_labels'] else 4
         self.max_icon = int(math.ceil(S * self.Z))
         self.H = int(self.margin + self.pill_h + max(S * (self.Z - 1), S * 0.4) + self.label_room + 6)
 
+    def _framed(self):
+        """The Frame theme's colours and corners, or None when the dock looks as set."""
+        frame = getattr(self, 'frame', None)
+        look = frame.look if frame and self.cfg['position'] not in ('left', 'right') else None
+        if look and self.screen_name and not look['everywhere']:
+            return None           # that screen has no frame: the dock keeps its own look there
+        return look
+
+    def _on_frame_changed(self):
+        self._claim()
+        self._compute_metrics()
+        self._place_window()
+        self._on_theme_changed()
+        self._check_overlap()
+        self.ensure_tick()
+        if getattr(self, 'settings_win', None):
+            self.settings_win._sync_border()     # the frame decides some of what it lists
+
     def _monitor(self):
         disp = Gdk.Display.get_default()
-        want = self.cfg['monitor']
-        if want:
+        want = self.screen_name or self.cfg['monitor']
+        if want and want != 'all':
             scr = Gdk.Screen.get_default()
             for i in range(disp.get_n_monitors()):
                 if plug_name(scr, i) == want:
@@ -1134,6 +1278,9 @@ class Dock(Gtk.Window):
             self.preview.queue_draw()
 
     def is_dark(self):
+        look = self._framed()
+        if look:
+            return look['dark']
         mode = self.cfg['color_scheme']
         if mode in ('dark', 'light'):
             return mode == 'dark'
@@ -1187,7 +1334,10 @@ class Dock(Gtk.Window):
                 self.icons.clear()
             self._place_window()
         elif key in ('position', 'monitor'):
+            self._claim()
             self._place_window()
+            if key == 'monitor' and not self.screen_name:
+                self.app.sync_docks()
         elif key in ('color_scheme', 'accent'):
             self._on_theme_changed()
         elif key in ('blur', 'theme', 'translucent_opacity'):
@@ -1201,7 +1351,8 @@ class Dock(Gtk.Window):
         elif key == 'attention':
             self.rebuild()
         elif key in ('shortcuts', 'shortcut_mod'):
-            self.shortcuts.apply()
+            if not self.screen_name:
+                self.shortcuts.apply()
         elif key == 'hide_mode':
             self._leave_since = None
             self._check_overlap()
@@ -1545,7 +1696,7 @@ class Dock(Gtk.Window):
         return True
 
     # ----- drawing ---------------------------------------------------------------
-    # ----- blur behind the Translucent background ---------------------------------------
+    # ----- blur behind the Frosted background ---------------------------------------
     def _blur_on(self):
         return self.cfg['theme'] == 'translucent' and bool(self.cfg['blur'])
 
@@ -1693,6 +1844,8 @@ class Dock(Gtk.Window):
         """True when the wallpaper, not the dock's background, decides what is readable.
         Marks are then white with a dark outline, which shows up on any wallpaper. (A blurred
         background is still the wallpaper, just softer, so the same rule applies.)"""
+        if self._framed():
+            return False
         theme = self.cfg['theme']
         return theme == 'transparent' or (
             theme == 'translucent' and float(self.cfg['translucent_opacity']) < 0.6)
@@ -1705,6 +1858,8 @@ class Dock(Gtk.Window):
 
     def _accent(self):
         custom = self.cfg['accent']
+        if not custom and self._framed():
+            return self._framed()['accent']
         if custom:
             rgba = Gdk.RGBA()
             if rgba.parse(custom):
@@ -1717,7 +1872,15 @@ class Dock(Gtk.Window):
         cr.set_source_rgba(0, 0, 0, 0)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
+        look = self._framed()
+        if look:        # the frame's bottom line stays, with or without the dock
+            r = math.ceil(look['radius'] * (1.5 if look['squircle'] else 1))
+            cr.set_source_rgb(*look['soft'])
+            cr.rectangle(FRAME_EDGE + r, self.H - FRAME_EDGE - 1, self.W - 2 * (FRAME_EDGE + r), 1)
         if (self.show_v <= 0.001 and not self.shown) or self._blank:
+            self._report_tab()
+            if look:
+                cr.fill()
             return False
         L = self._L = self._layout()
         S = self.S
@@ -1725,11 +1888,16 @@ class Dock(Gtk.Window):
         ease = 1 - (1 - e) ** 3
         slide = (1 - ease) * (self.margin + self.pill_h + S * (self.Z - 1) * self.hover + 10)
         sx, sy = {'left': (-slide, 0), 'right': (slide, 0)}.get(self.side, (0, slide))
+        cr.new_path()
         cr.translate(sx, sy)
         self._slide = (sx, sy)
 
         theme = self.cfg['theme']
-        if L.slots and (theme != 'transparent' or self.cfg['border_transparent']):
+        if look:
+            cr.translate(-sx, -sy)
+            self._draw_frame_tab(cr, L, look, sy)
+            cr.translate(sx, sy)
+        elif L.slots and (theme != 'transparent' or self.cfg['border_transparent']):
             self._draw_pill(cr, L.left, L.pill_y, L.total, self.pill_h, theme)
 
         scale = self.get_scale_factor()
@@ -1778,6 +1946,74 @@ class Dock(Gtk.Window):
             it, x0, w, bounce = hover_slot
             self._draw_label(cr, it.name, x0 + w / 2, base - w - bounce - 8, (self.hover - 0.6) / 0.4)
         return False
+
+    def _report_tab(self, x=None, y=0, width=0, height=0):
+        """Where the dock's tab is, in screen pixels, for FrameDeck's shadow; nothing: it is gone."""
+        rect = None
+        if x is not None:
+            scale = self.get_scale_factor()
+            rect = tuple(int(round(v * scale)) for v in (self.win_x + x, self.win_y + y, width, height))
+        if rect == getattr(self, '_told', None):
+            return
+        self._told = rect
+        frame_report(rect, self.screen_name)
+
+    def _draw_frame_tab(self, cr, L, look, slide):
+        """The frame's bottom line, broken where the dock rises out of the frame."""
+        r = look['radius'] * (1.5 if look['squircle'] else 1)
+        q = frame_quarter(2 / 3 if look['squircle'] else 1)
+        base = self.H - FRAME_EDGE
+        x0, x1 = L.left - 4, L.left + L.total + 4
+        top = min(base, L.pill_y - 2 + slide)        # the tab grows out of the frame, and sinks back
+        f = min(r, (base - top) / 2)
+        left = FRAME_EDGE + math.ceil(r)
+        right = self.W - FRAME_EDGE - math.ceil(r)
+
+        def edge():
+            for c, s in q:                           # flaring out of the frame
+                cr.line_to(x0 - f + f * s, base - f + f * c)
+            for c, s in q:
+                cr.line_to(x0 + f - f * c, top + f - f * s)
+            for c, s in q:
+                cr.line_to(x1 - f + f * s, top + f - f * c)
+            for c, s in q:
+                cr.line_to(x1 + f - f * c, base - f + f * s)
+
+        cr.new_path()
+        tab = bool(L.slots) and base - top > 1
+        cast = frame_casts()                    # FrameDeck casts one shadow round the frame and its tabs
+        if tab and cast:
+            self._report_tab(x0, top, x1 - x0, base - top)
+        else:
+            self._report_tab()
+        if tab and not cast:
+            for i in range(14, 0, -1):               # an older FrameDeck: the shadow is ours to draw
+                cr.new_path()
+                cr.move_to(x0 - f, base)
+                edge()
+                cr.set_source_rgba(0, 0, 0, look['shadow'] / 100 * 0.5 / 14 * (1 - (i - 1) / 14))
+                cr.set_line_width(2 * i)
+                cr.stroke()
+        if tab:
+            cr.new_path()
+            cr.move_to(x0 - f, base)
+            edge()
+            cr.line_to(x1 + f, self.H)
+            cr.line_to(x0 - f, self.H)
+            cr.close_path()
+            cr.set_source_rgb(*look['surface'])
+            cr.fill()
+        cr.set_source_rgb(*look['soft'])
+        cr.set_line_width(1)
+        cr.move_to(left, base - 0.5)
+        if tab:
+            cr.line_to(x0 - f, base - 0.5)
+            cr.save()
+            cr.translate(0, -0.5)
+            edge()
+            cr.restore()
+        cr.line_to(right, base - 0.5)
+        cr.stroke()
 
     def _draw_pill(self, cr, x, y, w, h, theme):
         r = min(h / 2, self.S * 0.34)
@@ -1829,7 +2065,7 @@ class Dock(Gtk.Window):
             g.add_color_stop_rgba(1, 1, 1, 1, 0.03 * k)
             cr.set_source(g)
             cr.fill()
-        # True Transparent has no background: only the outline is drawn, if it is turned on
+        # Clear has no background: only the outline is drawn, if it is turned on
         if self.cfg['border_transparent' if theme == 'transparent' else 'border']:
             lw = clamp(float(self.cfg['border_width']), 0.5, 8)
             shape(cr, x + lw / 2, y + lw / 2, w - lw, h - lw, max(0.0, r - lw / 2))  # stays inside the shape
@@ -2252,11 +2488,10 @@ class Dock(Gtk.Window):
 
     def empty_trash(self):
         dlg = Gtk.MessageDialog(message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.NONE,
-                                text='Empty all items from the Trash?')
-        dlg.format_secondary_text(f'{self._trash_count} item(s) will be permanently deleted. '
-                                  'This cannot be undone.')
-        dlg.add_button('Cancel', Gtk.ResponseType.CANCEL)
-        btn = dlg.add_button('Empty Trash', Gtk.ResponseType.OK)
+                                text=tr('Empty all items from the Trash?'))
+        dlg.format_secondary_text(tr('{} item(s) will be permanently deleted. This cannot be undone.').format(self._trash_count))
+        dlg.add_button(tr('Cancel'), Gtk.ResponseType.CANCEL)
+        btn = dlg.add_button(tr('Empty Trash'), Gtk.ResponseType.OK)
         btn.get_style_context().add_class('destructive-action')
         dlg.set_keep_above(True)
         dlg.set_position(Gtk.WindowPosition.CENTER)
@@ -2316,6 +2551,7 @@ class Dock(Gtk.Window):
 
     # ----- context menu ---------------------------------------------------------------
     def _popup_menu(self, it, ev):
+        i18n.refresh()
         m = Gtk.Menu()
         m.set_reserve_toggle_size(False)
 
@@ -2332,16 +2568,16 @@ class Dock(Gtk.Window):
 
         if it is not None and it.kind != 'app':
             if it.kind == 'trash':
-                add('Open Trash', lambda: self.open_uri('trash:///'))
-                add('Empty Trash…', self.empty_trash, sensitive=self._trash_count > 0)
+                add(tr('Open Trash'), lambda: self.open_uri('trash:///'))
+                add(tr('Empty Trash…'), self.empty_trash, sensitive=self._trash_count > 0)
                 sep()
             elif it.kind == 'folder':
-                add('Open Folder', lambda: self.open_uri(Gio.File.new_for_path(folder_path(it.key)).get_uri()))
+                add(tr('Open Folder'), lambda: self.open_uri(Gio.File.new_for_path(folder_path(it.key)).get_uri()))
                 sep()
             elif it.kind == 'desktop':
-                add('Show Desktop', lambda: self._activate_special(it, self._ts()))
+                add(tr('Show Desktop'), lambda: self._activate_special(it, self._ts()))
                 sep()
-            add('Remove from Dock', lambda: self.cfg.set('pinned', [p for p in self.cfg['pinned'] if p != it.key]))
+            add(tr('Remove from Dock'), lambda: self.cfg.set('pinned', [p for p in self.cfg['pinned'] if p != it.key]))
             sep()
         elif it is not None:
             wins = it.windows
@@ -2353,17 +2589,17 @@ class Dock(Gtk.Window):
                     add(title, lambda x=w.get_xid(): self.activate_xid(x))
                 sep()
             if it.info:
-                add('New Window', lambda: self.launch(it, self._ts(), force_new=True))
+                add(tr('New Window'), lambda: self.launch(it, self._ts(), force_new=True))
                 nw = new_window_action(it.info)
                 for a in it.info.list_actions() or []:
                     if a == nw:
                         continue
                     add(it.info.get_action_name(a), lambda a=a: self.launch(it, self._ts(), action=a))
                 sep()
-                add('Unpin from Dock' if it.pinned else 'Pin to Dock', lambda: self.toggle_pin(it))
+                add(tr('Unpin from Dock') if it.pinned else tr('Pin to Dock'), lambda: self.toggle_pin(it))
             if wins:
                 n = len(wins)
-                add('Close Window' if n == 1 else f'Close All {n} Windows', lambda: self.close_windows(it))
+                add(tr('Close Window') if n == 1 else tr('Close All {} Windows').format(n), lambda: self.close_windows(it))
             sep()
         if it is None:
             sub = Gtk.Menu()
@@ -2374,17 +2610,17 @@ class Dock(Gtk.Window):
                     ('Show Desktop', lambda: self.add_pinned(SPECIAL + 'desktop'), SPECIAL + 'desktop' not in have),
                     ('Separator', lambda: self.add_pinned(self.new_separator_key()), True),
                     ('Folder…', lambda: self.open_settings('items', add_folder=True), True)):
-                mi = Gtk.MenuItem.new_with_label(label)
+                mi = Gtk.MenuItem.new_with_label(tr(label))
                 mi.set_sensitive(ok)
                 mi.connect('activate', lambda w, fn=fn: fn())
                 sub.append(mi)
-            top = Gtk.MenuItem.new_with_label('Add to Dock')
+            top = Gtk.MenuItem.new_with_label(tr('Add to Dock'))
             top.set_submenu(sub)
             m.append(top)
             sep()
-        add('Dock Settings…', self.open_settings)
+        add(tr('Dock Settings…'), self.open_settings)
         if it is None:
-            add(f'Quit {APP_NAME}', self.app.quit)
+            add(tr('Quit WaveDock'), self.app.quit)
 
         def on_deactivate(menu):
             self.menu_open = False
@@ -2422,7 +2658,16 @@ class Dock(Gtk.Window):
             self.ensure_tick()
         self.activate_item(items[n - 1], t or self._ts())
 
+    def retire(self):
+        """An extra dock whose screen is gone, or no longer wanted."""
+        self._gone = True
+        self.cfg.disconnect(self._on_cfg)
+        self._report_tab()
+        self.destroy()
+
     def open_settings(self, page=None, add_app=False, add_folder=False):
+        if self.screen_name:
+            return self.app.dock.open_settings(page, add_app, add_folder)
         if self.settings_win is None:
             self.settings_win = SettingsWindow(self)
             self.force_show += 1
@@ -2945,7 +3190,7 @@ class StackPopup(Gtk.Window):
         small.set_size(int(small.get_size() * 0.9))
         scale = self.get_scale_factor()
         if not self.entries:
-            empty = self.create_pango_layout('This folder is empty')
+            empty = self.create_pango_layout(tr('This folder is empty'))
             empty.set_font_description(small)
             ew, eh = empty.get_pixel_size()
             cr.move_to((W - ew) / 2, self.PAD + self.HEADER + 14)
@@ -2982,7 +3227,7 @@ class StackPopup(Gtk.Window):
             rounded_rect(cr, self.PAD, fy, W - 2 * self.PAD, self.FOOTER - 6, 8)
             cr.set_source_rgba(*fg, 0.10)
             cr.fill()
-        foot = self.create_pango_layout('Open in Files  ›')
+        foot = self.create_pango_layout(tr('Open in Files') + '  ›')
         foot.set_font_description(small)
         fw, fh = foot.get_pixel_size()
         cr.move_to((W - fw) / 2, fy + (self.FOOTER - 6 - fh) / 2)
@@ -3075,7 +3320,7 @@ class UpdateChecker:
         if self.busy:
             return
         self.busy = True
-        self.status = 'Checking…'
+        self.status = tr('Checking…')
         self._notify_listeners()
         import threading
         import urllib.request
@@ -3096,21 +3341,21 @@ class UpdateChecker:
         self.busy = False
         cfg = self.app.cfg
         if err or not tag:
-            self.status = 'Could not check for updates (offline?)'
+            self.status = tr('Could not check for updates (offline?)')
         else:
             cfg.set('last_update_check', time.time())
             self.latest = tag.lstrip('v')
             if version_tuple(self.latest) > version_tuple(__version__):
-                self.status = f'WaveDock {self.latest} is available'
+                self.status = tr('WaveDock {} is available').format(self.latest)
                 if cfg['notified_version'] != self.latest:
-                    n = Gio.Notification.new(f'WaveDock {self.latest} is available')
-                    n.set_body(f'You have {__version__}. Click to open the download page.')
+                    n = Gio.Notification.new(self.status)
+                    n.set_body(tr('You have {}. Click to open the download page.').format(__version__))
                     n.set_default_action('app.open-releases')
-                    n.add_button('Download', 'app.open-releases')
+                    n.add_button(tr('Download'), 'app.open-releases')
                     self.app.send_notification('wavedock-update', n)
                     cfg.set('notified_version', self.latest)
             else:
-                self.status = f'You have the latest version ({__version__})'
+                self.status = tr('You have the latest version ({})').format(__version__)
         self._notify_listeners()
         return False
 
@@ -3172,7 +3417,8 @@ def set_autostart(on):
 
 class SettingsWindow(Gtk.Window):
     def __init__(self, dock):
-        super().__init__(title=f'{APP_NAME} Settings')
+        i18n.refresh()
+        super().__init__(title=tr('WaveDock Settings'))
         self.dock = dock
         self.cfg = dock.cfg
         self.set_application(dock.app)
@@ -3196,10 +3442,10 @@ class SettingsWindow(Gtk.Window):
         bar = Gtk.Box(spacing=8)
         for m in ('top', 'bottom', 'start', 'end'):
             getattr(bar, f'set_margin_{m}')(12)
-        reset = Gtk.Button.new_with_label('Restore Defaults')
-        reset.set_tooltip_text('Reset every setting except your dock items')
+        reset = Gtk.Button.new_with_label(tr('Restore Defaults'))
+        reset.set_tooltip_text(tr('Reset every setting except your dock items'))
         reset.connect('clicked', lambda b: self._reset())
-        close = Gtk.Button.new_with_label('Close')
+        close = Gtk.Button.new_with_label(tr('Close'))
         close.get_style_context().add_class('suggested-action')
         close.connect('clicked', lambda b: self.destroy())
         bar.pack_start(reset, False, False, 0)
@@ -3231,12 +3477,12 @@ class SettingsWindow(Gtk.Window):
         for m in ('top', 'bottom', 'start', 'end'):
             getattr(body, f'set_margin_{m}')(20)
         sw.add(body)
-        self._pages[name] = self.nb.append_page(sw, Gtk.Label(label=title))
+        self._pages[name] = self.nb.append_page(sw, Gtk.Label(label=tr(title)))
         return body
 
     def _section(self, body, title):
         lbl = Gtk.Label(xalign=0)
-        lbl.set_markup(f'<b>{GLib.markup_escape_text(title)}</b>')
+        lbl.set_markup(f'<b>{GLib.markup_escape_text(tr(title))}</b>')
         body.pack_start(lbl, False, False, 0)
         g = Gtk.Grid(column_spacing=16, row_spacing=10)
         g.set_margin_start(12)
@@ -3254,11 +3500,11 @@ class SettingsWindow(Gtk.Window):
         widget.connect('scroll-event', on_scroll)
 
     def _row(self, g, text, widget, tip=None):
-        lbl = Gtk.Label(label=text, xalign=0, hexpand=True)
+        lbl = Gtk.Label(label=tr(text), xalign=0, hexpand=True)
         lbl.set_line_wrap(True)
         if tip:
-            lbl.set_tooltip_text(tip)
-            widget.set_tooltip_text(tip)
+            lbl.set_tooltip_text(tr(tip))
+            widget.set_tooltip_text(tr(tip))
         g.attach(lbl, 0, g._row, 1, 1)
         g.attach(widget, 1, g._row, 1, 1)
         g._row += 1
@@ -3282,7 +3528,7 @@ class SettingsWindow(Gtk.Window):
         lbl = Gtk.Label(xalign=0)
         lbl.set_line_wrap(True)
         lbl.set_max_width_chars(70)
-        lbl.set_markup(f'<small>{markup}</small>')
+        lbl.set_markup(f'<small>{tr(markup)}</small>')
         lbl.get_style_context().add_class('dim-label')
         g.attach(lbl, 0, g._row, 2, 1)
         g._row += 1
@@ -3297,7 +3543,7 @@ class SettingsWindow(Gtk.Window):
     def _combo(self, g, text, key, choices, tip=None):
         c = Gtk.ComboBoxText(halign=Gtk.Align.END)
         for cid, cname in choices:
-            c.append(cid, cname)
+            c.append(cid, tr(cname))
         c.set_active_id(self.cfg[key])
         self._no_scroll(c)
         c.connect('changed', lambda c: c.get_active_id() is not None and self.cfg.set(key, c.get_active_id()))
@@ -3320,7 +3566,7 @@ class SettingsWindow(Gtk.Window):
     def _color(self, g, text, key, auto_label, auto_rgb):
         """A colour button with an 'automatic' tick box; '' in the config means automatic."""
         box = Gtk.Box(spacing=8, halign=Gtk.Align.END)
-        auto = Gtk.CheckButton.new_with_label(auto_label)
+        auto = Gtk.CheckButton.new_with_label(tr(auto_label))
         btn = Gtk.ColorButton()
         rgba = Gdk.RGBA()
         if not (self.cfg[key] and rgba.parse(self.cfg[key])):
@@ -3366,13 +3612,13 @@ class SettingsWindow(Gtk.Window):
         self._combo(g, 'Screen edge', 'position', [('bottom', 'Bottom'), ('left', 'Left'), ('right', 'Right')])
         disp = Gdk.Display.get_default()
         scr = Gdk.Screen.get_default()
-        mons = [('', 'Primary monitor')]
+        mons = [('', 'Primary monitor'), ('all', 'Every monitor')]
         for i in range(disp.get_n_monitors()):
-            plug = plug_name(scr, i) or f'Monitor {i + 1}'
+            plug = plug_name(scr, i) or tr('Monitor {}').format(i + 1)
             geo = disp.get_monitor(i).get_geometry()
             mons.append((plug, f'{plug} ({geo.width}×{geo.height})'))
         if self.cfg['monitor'] and self.cfg['monitor'] not in [m[0] for m in mons]:
-            mons.append((self.cfg['monitor'], f"{self.cfg['monitor']} (not connected)"))
+            mons.append((self.cfg['monitor'], tr('{} (not connected)').format(self.cfg['monitor'])))
         self._combo(g, 'Monitor', 'monitor', mons)
 
         g = self._section(body, 'Windows & apps')
@@ -3388,21 +3634,24 @@ class SettingsWindow(Gtk.Window):
     def _build_appearance(self):
         body = self._page('appearance', 'Appearance')
         g = self._section(body, 'Style')
-        self._combo(g, 'Background', 'theme', THEMES)
+        framed = self._hint(g, 'The screen frame (MacMint’s Halo theme) decides the dock’s background, border and '
+                               'distance from the edge. Those settings come back when the frame is off.')
+        look = self._combo(g, 'Background', 'theme', THEMES)
         bg_op = self._scale(g, 'Background opacity', 'translucent_opacity', 0, 1, 0.01,
                             lambda v: f'{int(round(v * 100))}%')
         blur_sw = self._switch(g, 'Blur what is behind', 'blur',
                                tip='Shows a blurred picture of what was behind the dock when it appeared.')
         blur_st = self._scale(g, 'Blur strength', 'blur_strength', 1, 5, 1, lambda v: f'{int(v)}', integer=True)
-        self._combo(g, 'Colors', 'color_scheme', [('auto', 'Follow system'), ('dark', 'Dark'), ('light', 'Light')])
+        scheme = self._combo(g, 'Colors', 'color_scheme', [('auto', 'Follow system'), ('dark', 'Dark'), ('light', 'Light')])
         self._color(g, 'Accent color', 'accent', 'System', self.dock._accent)
         self._switch(g, 'Unread counts and progress bars on icons', 'badges')
         self._switch(g, 'Show app name on hover', 'show_labels')
 
         g = self._section(body, 'Shape & border')
+        shape_part = body.get_children()[-2:]      # heading and rows
         shape = self._combo(g, 'Corner shape', 'corners', [('squircle', 'Squircle'), ('round', 'Rounded')])
-        sw = self._switch(g, 'Show a border', 'border')                    # Translucent, Matte
-        sw_t = self._switch(g, 'Show a border', 'border_transparent')      # True Transparent
+        sw = self._switch(g, 'Show a border', 'border')                    # Frosted, Solid
+        sw_t = self._switch(g, 'Show a border', 'border_transparent')      # Clear
         col = self._color(g, 'Border color', 'border_color', 'Same as accent', self.dock.border_rgb)
         op = self._scale(g, 'Border opacity', 'border_opacity', 0, 1, 0.01, lambda v: f'{int(round(v * 100))}%')
         bw = self._scale(g, 'Border thickness', 'border_width', 0.5, 6, 0.5,
@@ -3414,30 +3663,38 @@ class SettingsWindow(Gtk.Window):
         def sync(key=None):
             if key == 'accent':
                 col.refresh()
-            if key in (None, 'border', 'border_transparent', 'theme', 'blur'):
+            if key in (None, 'border', 'border_transparent', 'theme', 'blur', 'position'):
                 # only show what applies to the chosen background style
                 theme = self.cfg['theme']
                 transparent, translucent = theme == 'transparent', theme == 'translucent'
                 on = bool(self.cfg['border_transparent' if transparent else 'border'])
                 show = self._show_row
-                show(bg_op, translucent)
-                show(blur_sw, translucent)
-                show(blur_st, translucent and bool(self.cfg['blur']))
+                own = not self.dock._framed()          # the frame draws the dock's background itself
+                show(framed, not own)
+                show(look, own)
+                show(scheme, own)
+                show(distance, own)
+                show(bg_op, own and translucent)
+                show(blur_sw, own and translucent)
+                show(blur_st, own and translucent and bool(self.cfg['blur']))
                 show(sw, not transparent)
                 show(sw_t, transparent)
                 show(shape, not transparent or on)     # no background and no border: no shape
                 for w in (col, op, bw):
                     show(w, on)
+                for w in shape_part:
+                    w.set_no_show_all(not own)
+                    w.set_visible(own)
         self._sync_border = sync
-        sync()
 
         g = self._section(body, 'Size & zoom')
         self._scale(g, 'Icon size', 'icon_size', 24, 128, 2, lambda v: f'{int(v)} px', integer=True)
         self._scale(g, 'Icon spacing', 'gap', 0, 32, 1, lambda v: f'{int(v)} px', integer=True)
         self._switch(g, 'Magnify on hover', 'zoom_enabled')
         self._scale(g, 'Zoom intensity', 'zoom', 1.1, 3.0, 0.05, lambda v: f'{int(round(v * 100))}%')
-        self._scale(g, 'Zoom width', 'zoom_range', 1.2, 5.0, 0.1, lambda v: f'{v:.1f} icons')
-        self._scale(g, 'Distance from edge', 'bottom_margin', 0, 40, 1, lambda v: f'{int(v)} px', integer=True)
+        self._scale(g, 'Zoom width', 'zoom_range', 1.2, 5.0, 0.1, lambda v: tr('{} icons').format(f'{v:.1f}'))
+        distance = self._scale(g, 'Distance from edge', 'bottom_margin', 0, 40, 1, lambda v: f'{int(v)} px', integer=True)
+        sync()
 
     def _build_items(self):
         body = self._page('items', 'Dock Items')
@@ -3452,15 +3709,15 @@ class SettingsWindow(Gtk.Window):
         g.attach(frame, 0, g._row, 2, 1)
         g._row += 1
         bb = Gtk.Box(spacing=6)
-        b = Gtk.Button.new_with_label('Add Application…')
+        b = Gtk.Button.new_with_label(tr('Add Application…'))
         b.connect('clicked', lambda b: self._pick_app())
         bb.pack_start(b, False, False, 0)
-        mb = Gtk.MenuButton(label='Add Item')
+        mb = Gtk.MenuButton(label=tr('Add Item'))
         menu = Gtk.Menu()
         self._add_items = {}
         for kid, label in (('trash', 'Trash'), ('desktop', 'Show Desktop'), ('separator', 'Separator'),
                            ('folder', 'Folder Stack…')):
-            mi = Gtk.MenuItem.new_with_label(label)
+            mi = Gtk.MenuItem.new_with_label(tr(label))
             mi.connect('activate', lambda w, kid=kid: self._add_special(kid))
             menu.append(mi)
             self._add_items[kid] = mi
@@ -3496,7 +3753,7 @@ class SettingsWindow(Gtk.Window):
         body = self._page('about', 'About')
         g = self._section(body, f'{APP_NAME} {__version__}')
         self._hint(g, 'A fluid, workspace-aware dock for Linux Mint Cinnamon. Free software (GPL-3.0).')
-        link = Gtk.LinkButton.new_with_label(HOMEPAGE, 'Project page, help and bug reports')
+        link = Gtk.LinkButton.new_with_label(HOMEPAGE, tr('Project page, help and bug reports'))
         link.set_halign(Gtk.Align.START)
         g.attach(link, 0, g._row, 2, 1)
         g._row += 1
@@ -3506,9 +3763,9 @@ class SettingsWindow(Gtk.Window):
         row = Gtk.Box(spacing=8)
         self.upd_label = Gtk.Label(xalign=0)
         self.upd_label.set_line_wrap(True)
-        chk = Gtk.Button.new_with_label('Check Now')
+        chk = Gtk.Button.new_with_label(tr('Check Now'))
         chk.connect('clicked', lambda b: self.dock.app.updates.check())
-        self.upd_dl = Gtk.Button.new_with_label('Download')
+        self.upd_dl = Gtk.Button.new_with_label(tr('Download'))
         self.upd_dl.connect('clicked', lambda b: open_url(RELEASES_PAGE))
         row.pack_start(self.upd_label, True, True, 0)
         row.pack_end(self.upd_dl, False, False, 0)
@@ -3516,9 +3773,9 @@ class SettingsWindow(Gtk.Window):
         g.attach(row, 0, g._row, 2, 1)
         g._row += 1
         g = self._section(body, 'Troubleshooting')
-        self._hint(g, f'If the dock ever crashes it restarts by itself. Its log is in '
-                      f'<tt>{GLib.markup_escape_text(LOG_FILE)}</tt> — please attach it to bug reports.')
-        q = Gtk.Button.new_with_label(f'Quit {APP_NAME}')
+        self._hint(g, tr('If the dock ever crashes it restarts by itself. Its log is in {} — please attach it to bug reports.')
+                   .format(f'<tt>{GLib.markup_escape_text(LOG_FILE)}</tt>'))
+        q = Gtk.Button.new_with_label(tr('Quit WaveDock'))
         q.set_halign(Gtk.Align.START)
         q.connect('clicked', lambda b: self.dock.app.quit())
         g.attach(q, 0, g._row, 2, 1)
@@ -3528,7 +3785,7 @@ class SettingsWindow(Gtk.Window):
     # ----- state updates
     def _update_about(self):
         u = self.dock.app.updates
-        self.upd_label.set_text(u.status or f'Installed version: {__version__}')
+        self.upd_label.set_text(u.status or tr('Installed version: {}').format(__version__))
         self.upd_dl.set_visible(u.update_available())
         self.upd_dl.set_no_show_all(not u.update_available())
 
@@ -3539,10 +3796,10 @@ class SettingsWindow(Gtk.Window):
         elif sh.failed:
             names = ', '.join(k.replace('<Super>', 'Super+').replace('<Alt>', 'Alt+')
                               .replace('<Primary>', 'Ctrl+') for k in sh.failed)
-            self.sc_status.set_markup(f'<small>⚠ Already used by another program: {GLib.markup_escape_text(names)}. '
-                                      'Pick another key combination.</small>')
+            self.sc_status.set_markup('<small>⚠ ' + tr('Already used by another program: {}. Pick another key combination.')
+                                      .format(GLib.markup_escape_text(names)) + '</small>')
         else:
-            self.sc_status.set_markup('<small>✓ Shortcuts are active.</small>')
+            self.sc_status.set_markup('<small>✓ ' + tr('Shortcuts are active.') + '</small>')
 
     def _on_cfg(self, key):
         self._sync_border(key)
@@ -3559,7 +3816,7 @@ class SettingsWindow(Gtk.Window):
         self._add_items['trash'].set_sensitive(SPECIAL + 'trash' not in have)
         self._add_items['desktop'].set_sensitive(SPECIAL + 'desktop' not in have)
         if not pins:
-            row = Gtk.Label(label='Nothing pinned yet', margin=12)
+            row = Gtk.Label(label=tr('Nothing pinned yet'), margin=12)
             row.get_style_context().add_class('dim-label')
             self.pin_list.add(row)
         for i, pid in enumerate(pins):
@@ -3568,7 +3825,7 @@ class SettingsWindow(Gtk.Window):
             if kind == 'app':
                 info = self.dock.apps.get(pid)
                 gicon = info.get_icon() if info and info.get_icon() else Gio.ThemedIcon.new('application-x-executable')
-                name = info.get_display_name() if info else f'{pid} (not installed)'
+                name = info.get_display_name() if info else tr('{} (not installed)').format(pid)
             else:
                 tmp = DockItem(pid, None)
                 gicon = tmp.gicon() or Gio.ThemedIcon.new('list-remove-symbolic')
@@ -3576,7 +3833,7 @@ class SettingsWindow(Gtk.Window):
                 if kind == 'separator':
                     gicon = Gio.ThemedIcon.new('view-more-horizontal-symbolic')
                 elif kind == 'folder':
-                    name = f'{tmp.name} — folder stack'
+                    name = tr('{} — folder stack').format(tmp.name)
             img = Gtk.Image.new_from_gicon(gicon, Gtk.IconSize.DND)
             img.set_pixel_size(32)
             box.pack_start(img, False, False, 0)
@@ -3586,7 +3843,7 @@ class SettingsWindow(Gtk.Window):
                                        i < len(pins) - 1),
                                       ('list-remove-symbolic', 'Remove from dock', lambda p=pid: self._unpin(p), True)):
                 b = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
-                b.set_tooltip_text(tip)
+                b.set_tooltip_text(tr(tip))
                 b.set_relief(Gtk.ReliefStyle.NONE)
                 b.set_sensitive(ok)
                 b.connect('clicked', lambda b, fn=fn: fn())
@@ -3613,10 +3870,10 @@ class SettingsWindow(Gtk.Window):
             self.dock.add_pinned(SPECIAL + kind)
 
     def _pick_folder(self):
-        dlg = Gtk.FileChooserDialog(title='Choose a Folder for the Stack', transient_for=self,
+        dlg = Gtk.FileChooserDialog(title=tr('Choose a Folder for the Stack'), transient_for=self,
                                     action=Gtk.FileChooserAction.SELECT_FOLDER)
-        dlg.add_button('Cancel', Gtk.ResponseType.CANCEL)
-        dlg.add_button('Add', Gtk.ResponseType.OK)
+        dlg.add_button(tr('Cancel'), Gtk.ResponseType.CANCEL)
+        dlg.add_button(tr('Add'), Gtk.ResponseType.OK)
         downloads = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
         if downloads and os.path.isdir(downloads):
             dlg.set_current_folder(downloads)
@@ -3633,9 +3890,9 @@ class SettingsWindow(Gtk.Window):
         GLib.idle_add(lambda: (dock.open_settings(), False)[1])
 
     def _pick_app(self):
-        dlg = Gtk.Dialog(title='Add Application', transient_for=self, modal=True)
-        dlg.add_button('Cancel', Gtk.ResponseType.CANCEL)
-        dlg.add_button('Add', Gtk.ResponseType.OK)
+        dlg = Gtk.Dialog(title=tr('Add Application'), transient_for=self, modal=True)
+        dlg.add_button(tr('Cancel'), Gtk.ResponseType.CANCEL)
+        dlg.add_button(tr('Add'), Gtk.ResponseType.OK)
         dlg.set_default_size(420, 520)
         area = dlg.get_content_area()
         area.set_spacing(8)
@@ -3680,6 +3937,7 @@ class WaveDockApp(Gtk.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.dock = None
+        self.extra = {}            # screen name -> its dock, with "every monitor"
         self.cfg = None
         self.add_main_option('settings', ord('s'), GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
                              'Open the settings window', None)
@@ -3690,6 +3948,25 @@ class WaveDockApp(Gtk.Application):
         self.add_main_option('activate', ord('a'), GLib.OptionFlags.NONE, GLib.OptionArg.INT,
                              'Open or switch to the N-th dock item (like clicking it)', 'N')
         self.updates = None
+
+    def sync_docks(self):
+        """With "every monitor", one more dock on each screen besides the primary one."""
+        disp, scr = Gdk.Display.get_default(), Gdk.Screen.get_default()
+        primary = disp.get_primary_monitor() or disp.get_monitor(0)
+        want = set()
+        if self.cfg['monitor'] == 'all' and primary is not None:
+            first = primary.get_geometry()
+            for i in range(disp.get_n_monitors()):
+                g = disp.get_monitor(i).get_geometry()
+                if (g.x, g.y) != (first.x, first.y):
+                    want.add(plug_name(scr, i))
+        want.discard(None)
+        want.discard('')
+        for name in list(self.extra):
+            if name not in want:
+                self.extra.pop(name).retire()
+        for name in want - set(self.extra):
+            self.extra[name] = Dock(self, name)
 
     def do_command_line(self, cl):
         opts = cl.get_options_dict().end().unpack()
@@ -3710,6 +3987,9 @@ class WaveDockApp(Gtk.Application):
             self.add_action(act)
             self.updates = UpdateChecker(self)
             self.dock = Dock(self)
+            screen = Gdk.Screen.get_default()
+            screen.connect('monitors-changed', lambda *a: GLib.timeout_add(800, lambda: self.sync_docks() and False))
+            self.sync_docks()
         if 'settings' in opts:
             self.dock.open_settings()
         if 'activate' in opts:
@@ -3719,6 +3999,12 @@ class WaveDockApp(Gtk.Application):
     def do_shutdown(self):
         if self.cfg:
             self.cfg.save_now()
+        dock = getattr(self, 'dock', None)
+        if getattr(dock, 'frame', None):
+            dock.frame.claim(False)
+            frame_report(None)
+            for name in getattr(self, 'extra', {}):
+                frame_report(None, name)
         Gtk.Application.do_shutdown(self)
 
 

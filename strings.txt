@@ -1,0 +1,773 @@
+# English, Tiếng Việt, 日本語, 中文, 한국어 -- one block per message; a message missing here shows in English.
+
+# ---- the looks: the same words in every app of the family
+Clear
+Trong suốt
+透明
+通透
+투명
+
+Frosted
+Mờ
+すりガラス
+磨砂
+반투명
+
+Solid
+Đặc
+不透明
+不透明
+불투명
+
+# ---- items and menus
+Trash
+Thùng rác
+ゴミ箱
+回收站
+휴지통
+
+Show Desktop
+Hiện desktop
+デスクトップを表示
+显示桌面
+바탕화면 보기
+
+Separator
+Vạch ngăn
+区切り
+分隔符
+구분선
+
+Empty all items from the Trash?
+Xóa hết mọi thứ trong Thùng rác?
+ゴミ箱を空にしますか？
+清空回收站中的所有项目？
+휴지통의 모든 항목을 비울까요?
+
+{} item(s) will be permanently deleted. This cannot be undone.
+{} mục sẽ bị xóa vĩnh viễn. Không thể hoàn tác.
+{} 個の項目が完全に削除されます。元に戻せません。
+{} 个项目将被永久删除，无法撤销。
+{}개 항목이 영구적으로 삭제됩니다. 되돌릴 수 없습니다.
+
+Cancel
+Hủy
+キャンセル
+取消
+취소
+
+Empty Trash
+Dọn thùng rác
+ゴミ箱を空にする
+清空回收站
+휴지통 비우기
+
+Add
+Thêm
+追加
+添加
+추가
+
+Open Trash
+Mở thùng rác
+ゴミ箱を開く
+打开回收站
+휴지통 열기
+
+Empty Trash…
+Dọn thùng rác…
+ゴミ箱を空にする…
+清空回收站…
+휴지통 비우기…
+
+Open Folder
+Mở thư mục
+フォルダーを開く
+打开文件夹
+폴더 열기
+
+Remove from Dock
+Bỏ khỏi dock
+Dock から削除
+从 Dock 移除
+Dock에서 제거
+
+New Window
+Cửa sổ mới
+新しいウインドウ
+新建窗口
+새 창
+
+Unpin from Dock
+Bỏ ghim khỏi dock
+Dock への固定を解除
+取消固定
+Dock 고정 해제
+
+Pin to Dock
+Ghim vào dock
+Dock に固定
+固定到 Dock
+Dock에 고정
+
+Close Window
+Đóng cửa sổ
+ウインドウを閉じる
+关闭窗口
+창 닫기
+
+Close All {} Windows
+Đóng cả {} cửa sổ
+{} 個のウインドウをすべて閉じる
+关闭全部 {} 个窗口
+창 {}개 모두 닫기
+
+Application…
+Ứng dụng…
+アプリ…
+应用…
+앱…
+
+Folder…
+Thư mục…
+フォルダー…
+文件夹…
+폴더…
+
+Add to Dock
+Thêm vào dock
+Dock に追加
+添加到 Dock
+Dock에 추가
+
+Dock Settings…
+Cài đặt dock…
+Dock の設定…
+Dock 设置…
+Dock 설정…
+
+Quit WaveDock
+Thoát WaveDock
+WaveDock を終了
+退出 WaveDock
+WaveDock 종료
+
+This folder is empty
+Thư mục này trống
+このフォルダーは空です
+此文件夹为空
+이 폴더는 비어 있습니다
+
+Open in Files
+Mở trong Tệp
+ファイルで開く
+在文件管理器中打开
+파일에서 열기
+
+# ---- updates
+Checking…
+Đang kiểm tra…
+確認中…
+正在检查…
+확인 중…
+
+Could not check for updates (offline?)
+Không kiểm tra được cập nhật (mất mạng?)
+更新を確認できませんでした（オフライン？）
+无法检查更新（离线？）
+업데이트를 확인할 수 없습니다(오프라인?)
+
+WaveDock {} is available
+Đã có WaveDock {}
+WaveDock {} が利用できます
+WaveDock {} 可供更新
+WaveDock {} 버전이 나왔습니다
+
+You have {}. Click to open the download page.
+Bạn đang dùng {}. Bấm để mở trang tải về.
+現在のバージョンは {} です。クリックするとダウンロードページを開きます。
+当前版本为 {}。点击打开下载页面。
+현재 버전은 {}입니다. 클릭하면 다운로드 페이지가 열립니다.
+
+Download
+Tải về
+ダウンロード
+下载
+다운로드
+
+You have the latest version ({})
+Bạn đang dùng bản mới nhất ({})
+最新バージョンです（{}）
+已是最新版本（{}）
+최신 버전입니다({})
+
+# ---- settings window
+WaveDock Settings
+Cài đặt WaveDock
+WaveDock の設定
+WaveDock 设置
+WaveDock 설정
+
+Restore Defaults
+Về mặc định
+初期設定に戻す
+恢复默认设置
+기본값으로 되돌리기
+
+Reset every setting except your dock items
+Đặt lại mọi cài đặt, giữ nguyên các mục trên dock
+Dock の項目以外の設定をすべて初期化します
+重置除 Dock 项目以外的所有设置
+Dock 항목을 제외한 모든 설정을 초기화합니다
+
+Close
+Đóng
+閉じる
+关闭
+닫기
+
+Behavior
+Hoạt động
+動作
+行为
+동작
+
+Visibility
+Ẩn hiện
+表示
+显示
+표시
+
+Hide the dock
+Ẩn dock
+Dock を隠す
+隐藏 Dock
+Dock 숨기기
+
+Always (reveal at the screen edge)
+Luôn ẩn (hiện khi chạm mép màn hình)
+常に隠す（画面の端で表示）
+始终隐藏（触碰屏幕边缘时显示）
+항상(화면 가장자리에서 표시)
+
+When a window covers it
+Khi bị cửa sổ che
+ウインドウが重なったとき
+被窗口遮挡时
+창에 가려질 때
+
+Never (always visible)
+Không ẩn (luôn hiện)
+隠さない（常に表示）
+从不（始终显示）
+숨기지 않음(항상 표시)
+
+Hide delay
+Chờ trước khi ẩn
+隠すまでの時間
+隐藏延迟
+숨기기 지연
+
+Reveal delay
+Chờ trước khi hiện
+表示までの時間
+显示延迟
+표시 지연
+
+Position
+Vị trí
+位置
+位置
+위치
+
+Screen edge
+Cạnh màn hình
+画面の端
+屏幕边缘
+화면 가장자리
+
+Bottom
+Dưới
+下
+底部
+아래쪽
+
+Left
+Trái
+左
+左侧
+왼쪽
+
+Right
+Phải
+右
+右侧
+오른쪽
+
+Primary monitor
+Màn hình chính
+メインのモニター
+主显示器
+주 모니터
+
+Every monitor
+Mọi màn hình
+すべてのモニター
+所有显示器
+모든 모니터
+
+Monitor {}
+Màn hình {}
+モニター {}
+显示器 {}
+모니터 {}
+
+{} (not connected)
+{} (chưa kết nối)
+{}（未接続）
+{}（未连接）
+{}(연결 안 됨)
+
+Monitor
+Màn hình
+モニター
+显示器
+모니터
+
+Windows & apps
+Cửa sổ và ứng dụng
+ウインドウとアプリ
+窗口与应用
+창과 앱
+
+Window previews when resting on an icon
+Xem trước cửa sổ khi rê chuột lên biểu tượng
+アイコンにポインターを置くとウインドウをプレビュー
+指针停在图标上时预览窗口
+아이콘에 포인터를 올리면 창 미리보기
+
+Preview delay
+Chờ trước khi xem trước
+プレビューまでの時間
+预览延迟
+미리보기 지연
+
+Bounce and glow when an app needs attention
+Nảy và phát sáng khi ứng dụng cần chú ý
+アプリが注意を求めるときに弾んで光る
+应用需要注意时弹跳并发光
+앱이 주의를 요청하면 튀며 빛나기
+
+Show the hidden dock when an app needs attention
+Hiện dock đang ẩn khi ứng dụng cần chú ý
+アプリが注意を求めるときに隠れた Dock を表示
+应用需要注意时显示隐藏的 Dock
+앱이 주의를 요청하면 숨은 Dock 표시
+
+Start at login
+Chạy cùng máy
+ログイン時に起動
+登录时启动
+로그인 시 시작
+
+Appearance
+Diện mạo
+外観
+外观
+모양
+
+Style
+Kiểu dáng
+スタイル
+样式
+스타일
+
+The screen frame (MacMint’s Halo theme) decides the dock’s background, border and distance from the edge. Those settings come back when the frame is off.
+Khung viền màn hình (chủ đề Halo của MacMint) quyết định nền, viền và khoảng cách tới mép của dock. Các mục đó hiện lại khi tắt khung.
+画面フレーム（MacMint の Halo テーマ）が Dock の背景、枠線、端からの距離を決めます。フレームを切るとこれらの設定が戻ります。
+屏幕边框（MacMint 的 Halo 主题）决定 Dock 的背景、边框和与边缘的距离。关闭边框后，这些设置会重新出现。
+화면 프레임(MacMint의 Halo 테마)이 Dock의 배경, 테두리, 가장자리와의 거리를 정합니다. 프레임을 끄면 이 설정이 다시 나타납니다.
+
+Background
+Nền
+背景
+背景
+배경
+
+Background opacity
+Độ đậm của nền
+背景の不透明度
+背景不透明度
+배경 불투명도
+
+Blur what is behind
+Làm mờ phía sau
+背後をぼかす
+模糊背后的内容
+뒤쪽 흐리게
+
+Shows a blurred picture of what was behind the dock when it appeared.
+Hiện ảnh mờ của những gì nằm sau dock lúc dock hiện ra.
+Dock が現れたときに背後にあったものを、ぼかした画像で表示します。
+显示 Dock 出现时其背后内容的模糊画面。
+Dock이 나타날 때 뒤에 있던 화면을 흐리게 보여 줍니다.
+
+Blur strength
+Độ mờ
+ぼかしの強さ
+模糊强度
+흐림 강도
+
+Colors
+Màu sắc
+配色
+配色
+색상
+
+Follow system
+Theo hệ thống
+システムに合わせる
+跟随系统
+시스템 설정에 맞춤
+
+Dark
+Tối
+ダーク
+深色
+다크
+
+Light
+Sáng
+ライト
+浅色
+라이트
+
+Accent color
+Màu nhấn
+アクセントカラー
+强调色
+강조 색상
+
+System
+Hệ thống
+システム
+系统
+시스템
+
+Unread counts and progress bars on icons
+Số chưa đọc và thanh tiến độ trên biểu tượng
+アイコンに未読数と進行状況バーを表示
+在图标上显示未读数和进度条
+아이콘에 읽지 않은 수와 진행률 표시
+
+Show app name on hover
+Hiện tên ứng dụng khi rê chuột
+ポインターを置くとアプリ名を表示
+悬停时显示应用名称
+포인터를 올리면 앱 이름 표시
+
+Shape & border
+Hình dạng và viền
+形と枠線
+形状与边框
+모양과 테두리
+
+Corner shape
+Kiểu bo góc
+角の形
+圆角形状
+모서리 모양
+
+Squircle
+Squircle (cong mượt)
+スクワークル
+超椭圆
+스쿼클
+
+Rounded
+Bo tròn
+丸
+圆角
+둥글게
+
+Show a border
+Hiện viền
+枠線を表示
+显示边框
+테두리 표시
+
+Border color
+Màu viền
+枠線の色
+边框颜色
+테두리 색상
+
+Same as accent
+Theo màu nhấn
+アクセントと同じ
+与强调色相同
+강조 색상과 같게
+
+Border opacity
+Độ đậm của viền
+枠線の不透明度
+边框不透明度
+테두리 불투명도
+
+Border thickness
+Độ dày viền
+枠線の太さ
+边框粗细
+테두리 두께
+
+Size & zoom
+Kích thước và phóng to
+大きさと拡大
+大小与缩放
+크기와 확대
+
+Icon size
+Cỡ biểu tượng
+アイコンの大きさ
+图标大小
+아이콘 크기
+
+Icon spacing
+Khoảng cách biểu tượng
+アイコンの間隔
+图标间距
+아이콘 간격
+
+Magnify on hover
+Phóng to khi rê chuột
+ポインターを置くと拡大
+悬停时放大
+포인터를 올리면 확대
+
+Zoom intensity
+Mức phóng to
+拡大率
+放大强度
+확대 정도
+
+Zoom width
+Độ rộng vùng phóng to
+拡大する範囲
+放大范围
+확대 범위
+
+{} icons
+{} biểu tượng
+{} 個分
+{} 个图标
+아이콘 {}개
+
+Distance from edge
+Khoảng cách tới mép
+端からの距離
+与边缘的距离
+가장자리와의 거리
+
+Dock Items
+Mục trên dock
+Dock の項目
+Dock 项目
+Dock 항목
+
+Items on the dock
+Các mục trên dock
+Dock にある項目
+Dock 上的项目
+Dock에 있는 항목
+
+Order here is the order on the dock. You can also drag icons along the dock to reorder them, drag one off the dock to remove it, or drop an application (<tt>.desktop</tt> file) onto the dock to pin it.
+Thứ tự ở đây là thứ tự trên dock. Bạn cũng có thể kéo biểu tượng dọc dock để đổi chỗ, kéo ra khỏi dock để bỏ, hoặc thả một ứng dụng (tệp <tt>.desktop</tt>) vào dock để ghim.
+ここでの順番が Dock での順番です。Dock 上でアイコンをドラッグして並べ替え、外へドラッグして削除、アプリ（<tt>.desktop</tt> ファイル）を Dock にドロップして固定することもできます。
+此处的顺序即 Dock 上的顺序。也可以在 Dock 上拖动图标重新排序，拖出 Dock 以移除，或将应用（<tt>.desktop</tt> 文件）拖到 Dock 上固定。
+여기의 순서가 Dock의 순서입니다. Dock에서 아이콘을 끌어 순서를 바꾸거나, 밖으로 끌어 제거하거나, 앱(<tt>.desktop</tt> 파일)을 Dock에 놓아 고정할 수도 있습니다.
+
+Add Application…
+Thêm ứng dụng…
+アプリを追加…
+添加应用…
+앱 추가…
+
+Add Item
+Thêm mục
+項目を追加
+添加项目
+항목 추가
+
+Folder Stack…
+Chồng thư mục…
+フォルダースタック…
+文件夹堆叠…
+폴더 스택…
+
+<b>Trash</b>: click to open, drop files on it to delete them, right-click to empty.  <b>Show Desktop</b>: click to hide or bring back all windows.  <b>Folder Stack</b>: click to see the newest files in a folder (for example Downloads).
+<b>Thùng rác</b>: bấm để mở, thả tệp vào để xóa, bấm chuột phải để dọn.  <b>Hiện desktop</b>: bấm để ẩn hoặc hiện lại mọi cửa sổ.  <b>Chồng thư mục</b>: bấm để xem các tệp mới nhất trong một thư mục (ví dụ Tải về).
+<b>ゴミ箱</b>：クリックで開き、ファイルをドロップして削除、右クリックで空にします。  <b>デスクトップを表示</b>：クリックですべてのウインドウを隠す／戻す。  <b>フォルダースタック</b>：クリックでフォルダー（ダウンロードなど）の新しいファイルを表示します。
+<b>回收站</b>：单击打开，拖入文件即可删除，右键清空。  <b>显示桌面</b>：单击隐藏或恢复所有窗口。  <b>文件夹堆叠</b>：单击查看文件夹（例如“下载”）中的最新文件。
+<b>휴지통</b>: 클릭하면 열리고, 파일을 놓으면 삭제되며, 오른쪽 클릭으로 비웁니다.  <b>바탕화면 보기</b>: 클릭하면 모든 창을 숨기거나 되돌립니다.  <b>폴더 스택</b>: 클릭하면 폴더(예: 다운로드)의 최신 파일을 봅니다.
+
+Shortcuts
+Phím tắt
+ショートカット
+快捷键
+단축키
+
+Keyboard shortcuts
+Phím tắt bàn phím
+キーボードショートカット
+键盘快捷键
+키보드 단축키
+
+Shortcuts need the <b>keybinder</b> library. Install it with:\n<tt>sudo apt install gir1.2-keybinder-3.0</tt>\nthen restart the dock.
+Phím tắt cần thư viện <b>keybinder</b>. Cài bằng lệnh:\n<tt>sudo apt install gir1.2-keybinder-3.0</tt>\nrồi khởi động lại dock.
+ショートカットには <b>keybinder</b> ライブラリが必要です。次のコマンドでインストールし、\n<tt>sudo apt install gir1.2-keybinder-3.0</tt>\nDock を再起動してください。
+快捷键需要 <b>keybinder</b> 库。使用以下命令安装：\n<tt>sudo apt install gir1.2-keybinder-3.0</tt>\n然后重新启动 Dock。
+단축키에는 <b>keybinder</b> 라이브러리가 필요합니다. 다음 명령으로 설치한 뒤\n<tt>sudo apt install gir1.2-keybinder-3.0</tt>\nDock을 다시 시작하세요.
+
+Press a key combination plus a number from 1 to 9 to open or switch to the 1st to 9th item on the dock, just like clicking it. Off by default.
+Nhấn tổ hợp phím kèm số từ 1 đến 9 để mở hoặc chuyển tới mục thứ 1 đến thứ 9 trên dock, như khi bấm chuột. Mặc định tắt.
+キーの組み合わせと 1～9 の数字を押すと、クリックと同じように Dock の 1～9 番目の項目を開くか切り替えます。初期設定はオフです。
+按组合键加数字 1 到 9，可打开或切换到 Dock 上的第 1 到第 9 个项目，与单击相同。默认关闭。
+키 조합과 1~9 숫자를 누르면 클릭한 것처럼 Dock의 1~9번째 항목을 열거나 전환합니다. 기본값은 꺼짐입니다.
+
+Enable shortcuts
+Bật phím tắt
+ショートカットを使う
+启用快捷键
+단축키 사용
+
+Key combination
+Tổ hợp phím
+キーの組み合わせ
+组合键
+키 조합
+
+Tip: without keybinder you can still bind <tt>wavedock --activate N</tt> to any key yourself in <i>System Settings → Keyboard → Shortcuts → Custom Shortcuts</i>.
+Mẹo: không có keybinder, bạn vẫn có thể tự gán <tt>wavedock --activate N</tt> cho một phím bất kỳ trong <i>Cài đặt hệ thống → Bàn phím → Phím tắt → Phím tắt tùy chọn</i>.
+ヒント：keybinder がなくても、<i>システム設定 → キーボード → ショートカット → カスタムショートカット</i>で <tt>wavedock --activate N</tt> を好きなキーに割り当てられます。
+提示：没有 keybinder 时，也可以在<i>系统设置 → 键盘 → 快捷键 → 自定义快捷键</i>中将 <tt>wavedock --activate N</tt> 绑定到任意按键。
+팁: keybinder가 없어도 <i>시스템 설정 → 키보드 → 바로 가기 → 사용자 정의 바로 가기</i>에서 <tt>wavedock --activate N</tt>을 원하는 키에 지정할 수 있습니다.
+
+Already used by another program: {}. Pick another key combination.
+Đã được chương trình khác dùng: {}. Hãy chọn tổ hợp phím khác.
+ほかのプログラムが使用中です：{}。別の組み合わせを選んでください。
+已被其他程序占用：{}。请选择其他组合键。
+다른 프로그램이 이미 사용 중입니다: {}. 다른 키 조합을 고르세요.
+
+Shortcuts are active.
+Phím tắt đang hoạt động.
+ショートカットは有効です。
+快捷键已生效。
+단축키가 작동 중입니다.
+
+About
+Giới thiệu
+情報
+关于
+정보
+
+A fluid, workspace-aware dock for Linux Mint Cinnamon. Free software (GPL-3.0).
+Dock mượt, hiểu workspace, cho Linux Mint Cinnamon. Phần mềm tự do (GPL-3.0).
+Linux Mint Cinnamon 向けの、ワークスペースに対応したなめらかな Dock。フリーソフトウェア（GPL-3.0）。
+适用于 Linux Mint Cinnamon 的流畅、感知工作区的 Dock。自由软件（GPL-3.0）。
+Linux Mint Cinnamon을 위한 부드럽고 작업 공간을 인식하는 Dock. 자유 소프트웨어(GPL-3.0).
+
+Project page, help and bug reports
+Trang dự án, trợ giúp và báo lỗi
+プロジェクトページ、ヘルプ、不具合の報告
+项目主页、帮助与问题反馈
+프로젝트 페이지, 도움말, 버그 신고
+
+Updates
+Cập nhật
+アップデート
+更新
+업데이트
+
+Tell me when a new version is released
+Báo cho tôi khi có bản mới
+新しいバージョンが出たら知らせる
+有新版本时通知我
+새 버전이 나오면 알리기
+
+Asks github.com once a day for the latest version number. Nothing about you is sent.
+Mỗi ngày hỏi github.com số phiên bản mới nhất một lần. Không gửi gì về bạn.
+1 日に 1 回、github.com に最新のバージョン番号を問い合わせます。あなたに関する情報は送信しません。
+每天向 github.com 查询一次最新版本号。不会发送任何与你有关的信息。
+하루에 한 번 github.com에 최신 버전 번호를 확인합니다. 사용자 정보는 보내지 않습니다.
+
+Check Now
+Kiểm tra ngay
+今すぐ確認
+立即检查
+지금 확인
+
+Installed version: {}
+Phiên bản đang cài: {}
+インストール済みのバージョン：{}
+已安装版本：{}
+설치된 버전: {}
+
+Troubleshooting
+Khắc phục sự cố
+トラブルシューティング
+故障排除
+문제 해결
+
+If the dock ever crashes it restarts by itself. Its log is in {} — please attach it to bug reports.
+Nếu bị lỗi, dock tự khởi động lại. Nhật ký nằm ở {} — hãy đính kèm khi báo lỗi.
+Dock が異常終了した場合は自動で再起動します。ログは {} にあります。不具合の報告に添付してください。
+如果 Dock 崩溃，它会自动重新启动。日志位于 {}，反馈问题时请附上。
+Dock이 비정상 종료되면 스스로 다시 시작합니다. 로그는 {}에 있습니다. 버그 신고 시 첨부해 주세요.
+
+Nothing pinned yet
+Chưa ghim gì
+まだ何も固定されていません
+尚未固定任何项目
+아직 고정한 항목이 없습니다
+
+{} (not installed)
+{} (chưa cài)
+{}（未インストール）
+{}（未安装）
+{}(설치 안 됨)
+
+{} — folder stack
+{} — chồng thư mục
+{} — フォルダースタック
+{} — 文件夹堆叠
+{} — 폴더 스택
+
+Move earlier
+Đưa lên trước
+前へ移動
+前移
+앞으로 이동
+
+Move later
+Đưa ra sau
+後ろへ移動
+后移
+뒤로 이동
+
+Remove from dock
+Bỏ khỏi dock
+Dock から削除
+从 Dock 移除
+Dock에서 제거
+
+Choose a Folder for the Stack
+Chọn thư mục cho chồng
+スタックにするフォルダーを選択
+选择用于堆叠的文件夹
+스택으로 쓸 폴더 선택
+
+Add Application
+Thêm ứng dụng
+アプリを追加
+添加应用
+앱 추가

@@ -10,6 +10,8 @@ PKG="$BUILD/wavedock_${VERSION}_all"
 
 install -Dm755 "$ROOT/wavedock.py"            "$PKG/usr/share/wavedock/wavedock.py"
 install -Dm644 "$ROOT/supervisor.py"          "$PKG/usr/share/wavedock/supervisor.py"
+install -Dm644 "$ROOT/wavedock_i18n.py"       "$PKG/usr/share/wavedock/wavedock_i18n.py"
+install -Dm644 "$ROOT/strings.txt"            "$PKG/usr/share/wavedock/strings.txt"
 install -Dm644 "$ROOT/data/wavedock.desktop"  "$PKG/usr/share/applications/wavedock.desktop"
 install -Dm644 "$ROOT/data/wavedock.svg"      "$PKG/usr/share/icons/hicolor/scalable/apps/wavedock.svg"
 install -Dm644 "$ROOT/LICENSE"                "$PKG/usr/share/doc/wavedock/copyright"
@@ -36,7 +38,7 @@ Maintainer: Jim
 Homepage: https://github.com/papersciencemind-maker/wavedock
 Description: Fluid, workspace-aware dock for Linux Mint Cinnamon
  WaveDock is a macOS-style dock for Cinnamon on X11: parabolic wave
- magnification, true-transparent / translucent / matte themes, strict
+ magnification, clear / frosted / solid looks, strict
  per-workspace isolation (clicking an app on an empty workspace opens a
  new window there), an always-hide overlay revealed only at the bottom
  screen edge, and a live settings window.

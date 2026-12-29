@@ -1,6 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=WaveDock Settings
+Name[vi]=Cài đặt WaveDock
+Name[ja]=WaveDock の設定
+Name[zh_CN]=WaveDock 设置
+Name[ko]=WaveDock 설정
 GenericName=Dock Settings
 Comment=Configure the WaveDock dock
 Exec=wavedock --settings

@@ -7,12 +7,13 @@ A fluid, workspace-aware dock for <b>Linux Mint Cinnamon</b>.<br>
 macOS-style wave magnification · Plank-like simplicity · strict per-workspace behaviour.
 </p>
 
-<p align="center"><img src="docs/screenshot.png" alt="WaveDock in True Transparent, Translucent and Matte themes"></p>
+<p align="center"><img src="docs/screenshot.png" alt="WaveDock in its Clear, Frosted and Solid looks"></p>
 
 ## Features
 
 - **Wave magnification:** icons swell smoothly around the pointer, and the dock background grows and shrinks with them. Icons are drawn from the icon theme at the exact size shown, so they stay sharp at every zoom level.
-- **Three looks:** *True Transparent* (icons float directly over your wallpaper), *Translucent* and *Matte*.
+- **Three looks:** *Clear* (icons float directly over your wallpaper), *Frosted* (see-through, blurred behind) and *Solid*.
+- **Languages:** English, Tiếng Việt, 日本語, 中文 and 한국어. The dock uses the language chosen in MacMint, or the system's.
 - **Same icons as the Mint menu:** windows are matched to the same `.desktop` entries the Cinnamon menu uses, so there are no "?" placeholders or mismatched icons.
 - **Strict workspace isolation:** only apps on the current workspace show running dots, and unpinned apps from other workspaces don't appear.
 - **Spawn, don't switch:** clicking an app that only runs on another workspace opens a **new window here**. It never pulls you to another workspace.
@@ -90,7 +91,7 @@ wavedock --version
 Open them from the right-click menu → **Dock Settings…**:
 
 - **Behavior:** hide mode (always / when a window covers it / never), delays, screen edge, monitor, window previews, attention alerts, start at login
-- **Appearance:** background style, translucent opacity, blur and its strength, light/dark, accent color, corner shape (squircle or rounded), border (on/off, color, opacity), badges, labels, icon size, spacing, zoom
+- **Appearance:** background style, its opacity, blur and its strength, light/dark, accent color, corner shape (squircle or rounded), border (on/off, color, opacity), badges, labels, icon size, spacing, zoom
 - **Dock Items:** add, remove and reorder apps, Trash, Show Desktop, separators and folder stacks
 - **Shortcuts:** turn on Super+1…9 and pick the key combination (needs `gir1.2-keybinder-3.0`, installed with the .deb)
 - **About:** version, update notice, log location
@@ -104,7 +105,7 @@ If the dock ever crashes, it restarts itself within a second. Crashes and warnin
 ## Notes and limitations
 
 - **Single-instance apps** (Thunderbird, for example) can't open a second window. When you click one on a workspace where it isn't running, WaveDock moves its existing window to your current workspace instead of switching you away.
-- **Blur (Translucent)**: Cinnamon's compositor can't blur behind another program's window, so WaveDock blurs a picture of what was behind the dock when it appeared. Moving content behind it (video, scrolling) updates the next time the dock appears.
+- **Blur (Frosted)**: Cinnamon's compositor can't blur behind another program's window, so WaveDock blurs a picture of what was behind the dock when it appeared. Moving content behind it (video, scrolling) updates the next time the dock appears.
 - **Wayland** isn't supported, because window tracking relies on X11 (libwnck).
 - When the dock is set to always show, it floats over windows and doesn't reserve screen space.
 
