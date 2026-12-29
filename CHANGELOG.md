@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.8.3 — 2026-12-29
+- **Fixed:** clicking a web app (Google Keep, Drive…) could open a new window every time, because its window was taken for the browser's. This happened with apps installed by an older Chrome, whose launcher still names the window the old way, and with Web App Manager apps that share the browser's profile. ([#1](https://github.com/papersciencemind-maker/wavedock/issues/1))
+
 ## 1.8.2 — 2026-12-29
 - **New:** the dock's menus and settings window in Tiếng Việt, 日本語, 中文 and 한국어. The language is the one chosen in MacMint, or the system's without MacMint.
 - **Changed:** the three looks are called Clear, Frosted and Solid, as in the other apps of the family (they were True Transparent, Translucent and Matte). Your settings stay as they are.

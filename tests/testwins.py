@@ -1,4 +1,4 @@
-"""Opens N plain windows with a given WM class: testwins.py CLASS N [MINIMIZE_IDX,...] [--urgent I] [--cover-bottom]"""
+"""Opens N plain windows with a given WM class: testwins.py CLASS N [MINIMIZE_IDX,...] [--urgent I] [--cover-bottom] [--class C]"""
 import sys
 import gi
 from gi.repository import GLib
@@ -6,10 +6,13 @@ from gi.repository import GLib
 cls, n = sys.argv[1], int(sys.argv[2])
 GLib.set_prgname(cls)            # must happen before GTK starts: it sets the window class
 gi.require_version('Gtk', '3.0')
-from gi.repository import Gtk  # noqa: E402
+gi.require_version('Gdk', '3.0')
+from gi.repository import Gdk, Gtk  # noqa: E402
 
 mini = {int(i) for i in sys.argv[3].split(',') if i} if len(sys.argv) > 3 else set()
 args = sys.argv[4:]
+if '--class' in args:                # the class of a browser, the name of one of its web apps
+    Gdk.set_program_class(args[args.index('--class') + 1])
 colors = [(0.85, 0.35, 0.3), (0.3, 0.6, 0.9), (0.4, 0.75, 0.4), (0.9, 0.7, 0.3)]
 wins = []
 for i in range(n):

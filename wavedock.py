@@ -88,7 +88,7 @@ import cairo  # noqa: E402
 import wavedock_i18n as i18n  # noqa: E402
 from wavedock_i18n import tr  # noqa: E402
 
-__version__ = '1.8.2'
+__version__ = '1.8.3'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -363,6 +363,23 @@ def proc_launch_hint(pid):
     return env.get(b'BAMF_DESKTOP_FILE_HINT')
 
 
+CHROMIUM_APP = re.compile(r'(?:[a-z]+-|_*crx_+)([a-p]{32})(?:-(.+))?$')      # chrome-<id>-Default, crx_<id>
+
+
+def web_app_ids(cmd):
+    """What a launcher's command says about the web app it opens in a Chromium browser:
+    ((app id, profile) or None, window name for --app=<address> or None)."""
+    app = re.search(r'--app-id=([a-p]{32})\b', cmd)
+    if app:
+        prof = re.search(r"""(["']?)--profile-directory=(?(1)([^"']+)|(["']?)(.+?)(?:\3(?=\s|$)))""", cmd)
+        name = (prof.group(2) or prof.group(4)) if prof else 'Default'
+        return (app.group(1), re.sub(r'\W', '_', name).lower()), None
+    url = re.search(r"""--app=["']?https?://(?:[^/"'\s@]*@)?([^/:?#"'\s]+)(?::\d+)?([^?#"'\s]*)""", cmd)
+    if url:                                   # Chromium: host_path, with what a file name cannot have as _
+        return None, re.sub(r'["*/:<>?\\|~]', '_', url.group(1) + '_' + (url.group(2) or '/')).strip('_ ').lower()
+    return None, None
+
+
 class AppIndex:
     """Maps windows to the same .desktop entries (and therefore icons) the Cinnamon menu uses."""
 
@@ -379,6 +396,7 @@ class AppIndex:
 
     def rebuild(self):
         self.by_id, self.by_wmclass, self.by_stem, self.by_suffix, self.by_exec = {}, {}, {}, {}, {}
+        self.web_ids, self.web_urls = {}, {}
         infos = [i for i in Gio.AppInfo.get_all() if isinstance(i, Gio.DesktopAppInfo)]
         infos.sort(key=lambda i: not i.should_show())   # visible menu entries win ties
         for info in infos:
@@ -393,6 +411,11 @@ class AppIndex:
             wm = info.get_startup_wm_class()
             if wm:
                 self.by_wmclass.setdefault(wm.lower(), info)
+            app, url = web_app_ids(info.get_commandline() or '')
+            if app:
+                self.web_ids.setdefault(app, info)
+            elif url:
+                self.web_urls.setdefault(url, []).append(info)
             ex = info.get_executable()
             if ex:
                 b = os.path.basename(ex).lower()
@@ -406,8 +429,32 @@ class AppIndex:
         return sorted((i for i in self.by_id.values() if i.should_show()),
                       key=lambda i: (i.get_display_name() or '').lower())
 
+    def match_web_app(self, name, group):
+        """The launcher of a web app's window in a Chromium browser. The window belongs to the browser's
+        process and class; only its name says which app it is, and that name has changed over the years,
+        so a launcher made by an older version may say another one in StartupWMClass."""
+        m = CHROMIUM_APP.match(name)
+        if m:
+            app, profile = m.groups()
+            if profile:
+                info = self.by_stem.get(name)        # the file is called as the window, in every browser
+                if info is None:                     # renamed: at least of the same browser
+                    info = self.web_ids.get((app, re.sub(r'\W', '_', profile)))
+                    if info and name.split('-')[0] not in info.get_commandline().lower():
+                        info = None
+                return info
+            return self.web_ids.get((app, 'default')) or next(
+                (i for (a, _p), i in self.web_ids.items() if a == app), None)
+        found = self.web_urls.get(name, [])          # Web App Manager and the like: --app=<address>
+        return max(found, default=None, key=lambda i: (
+            (i.get_startup_wm_class() or '').lower() == group, group in (i.get_commandline() or '').lower()))
+
     def match_window(self, w):
         names = [n.lower() for n in (w.get_class_instance_name(), w.get_class_group_name()) if n]
+        if names and names[0] not in self.by_wmclass:
+            info = self.match_web_app(names[0], names[-1])
+            if info:
+                return info
         for n in names:                                   # 1. StartupWMClass (most precise)
             if n in self.by_wmclass:
                 return self.by_wmclass[n]
