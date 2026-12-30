@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.10.0 — 2026-12-30
+- Liquid Glass: the liquid animation can be switched off; the glass is then a still pane and the icons just grow
+- Liquid Glass can follow the look set in MacMint Settings, for all apps at once
+
 ## 1.9.2 — 2026-12-30
 - **Liquid Glass looks like a drop of glass**: full round ends, the swell lies close round the icons, and the light falls from the top left instead of drawing an even white line round the dock (needs MacMint 1.130.3).
 - With Liquid Glass the app name over an icon stands on glass too.

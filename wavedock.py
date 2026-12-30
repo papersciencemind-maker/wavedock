@@ -90,7 +90,7 @@ from wavedock_i18n import tr  # noqa: E402
 import liquid  # noqa: E402
 import wallpaper  # noqa: E402
 
-__version__ = '1.9.2'
+__version__ = '1.10.0'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -123,6 +123,9 @@ DEFAULTS = {
     'blur': True,            # Frosted: blur what is behind the dock
     'blur_strength': 3,      # 1 (light) .. 5 (strong)
     **{'liquid_' + k: v for k, v in liquid.MIST.items()},     # the settings of Liquid Glass, 0..100
+    'liquid_follow': None,   # the look set in MacMint Settings instead; None: until one of them is changed here
+    'liquid_seen': 0,        # see liquid.py
+    'liquid_motion': True,   # the glass swells round the icons and comes up on a spring
     'corners': 'squircle',   # squircle | round: corner shape of the background and border
     'border': True,          # outline around the dock's background (Frosted, Solid)
     'border_transparent': False,  # outline around the icons in the Clear look
@@ -1013,7 +1016,7 @@ class Dock(Gtk.Window):
 
     # ----- window setup ---------------------------------------------------
     def _setup_window(self):
-        self.glass = liquid.LiquidGlass(self.queue_draw)
+        self.glass = liquid.LiquidGlass(self._glass_changed)
         self.set_title(APP_NAME)
         self.set_decorated(False)
         self.set_resizable(False)
@@ -1444,6 +1447,8 @@ class Dock(Gtk.Window):
         elif key in ('color_scheme', 'accent'):
             self._on_theme_changed()
         elif key.startswith('liquid_'):
+            if key == 'liquid_motion':
+                self.hump.v = self.hump.speed = 0.0
             self.queue_draw()
         elif key in ('blur', 'theme', 'translucent_opacity'):
             if self._blur_on() and self._backdrop_raw is None:
@@ -1763,13 +1768,15 @@ class Dock(Gtk.Window):
 
         busy = False
         target_show = 1.0 if self.shown else 0.0
-        if self._liquid_now():
+        moving = self._liquid_now() and self.cfg['liquid_motion']
+        if moving:
             busy = self.rise.step(target_show, dt, 23 if self.shown else 27, 0.7 if self.shown else 1.0)
             self.show_v = clamp(self.rise.v, 0.0, 1.0)
             busy = self.hump.step(self.S * (self.Z - 1) * self.hover, dt, 42, 0.55) or busy
         else:
             self.rise.v, self.rise.speed = self.show_v, 0.0
-        if not self._liquid_now() and self.show_v != target_show:
+            self.hump.v = self.hump.speed = 0.0
+        if not moving and self.show_v != target_show:
             self.show_v = approach(self.show_v, target_show, 0.075, dt)
             busy = True
         if self.hover != self.hover_target:
@@ -1832,8 +1839,14 @@ class Dock(Gtk.Window):
             self._behind_dark = (time.monotonic(), dark)
         return dark
 
+    def _glass_changed(self):
+        self.queue_draw()
+        if getattr(self, 'settings_win', None):
+            self.settings_win._sync_border()
+
     def _liquid(self):
-        return {k: self.cfg['liquid_' + k] for k in liquid.MIST}
+        """Its settings as liquid.py keeps them."""
+        return {k: self.cfg['liquid_' + k] for k in (*liquid.MIST, 'follow', 'seen')}
 
     # ----- blur behind the Frosted background ---------------------------------------
     def _blur_on(self):
@@ -2026,7 +2039,8 @@ class Dock(Gtk.Window):
         S = self.S
         e = self.show_v
         ease = 1 - (1 - e) ** 3
-        if self._liquid_now():
+        swells = self._liquid_now() and self.cfg['liquid_motion']
+        if swells:
             ease = self.rise.v
         slide = (1 - ease) * (self.margin + self.pill_h + S * (self.Z - 1) * self.hover + 10)
         sx, sy = {'left': (-slide, 0), 'right': (slide, 0)}.get(self.side, (0, slide))
@@ -2089,7 +2103,7 @@ class Dock(Gtk.Window):
         if (self.cfg['show_labels'] and hover_slot and self.hover > 0.6 and not self.menu_open
                 and self.dragging is None and not self.preview.get_visible()):
             it, x0, w, bounce = hover_slot
-            self._draw_label(cr, it.name, x0 + w / 2, base - w - bounce - (8 + self.pad_top if self._liquid_now() else 8), (self.hover - 0.6) / 0.4)
+            self._draw_label(cr, it.name, x0 + w / 2, base - w - bounce - (8 + self.pad_top if swells else 8), (self.hover - 0.6) / 0.4)
         if self._pane:
             self.glass.show(self, **self._pane, label=self._tag)
         return False
@@ -2165,7 +2179,7 @@ class Dock(Gtk.Window):
     def _draw_liquid(self, cr):
         """The shadow of the glass, which Cinnamon draws under this window; and where that glass is. It swells round the
         icons that grow under the pointer, and is a little narrower while it is on its way out."""
-        L, S, thick = self._L, self.S, self.pill_h
+        L, S, thick, shadow = self._L, self.S, self.pill_h, liquid.look(self._liquid())['shadow']
         thin = L.total * clamp(self.rise.speed * 0.004, -0.03, 0.03)
         x, y, w = L.left + thin / 2, L.pill_y, L.total - thin
         tall = max(0.0, self.hump.v)
@@ -2191,7 +2205,7 @@ class Dock(Gtk.Window):
         cr.clip()
         for i in range(1, 13):
             path(i * 0.9, 2.5)
-            cr.set_source_rgba(0, 0, 0, 0.034 * (1 - i / 14) * self.cfg['liquid_shadow'] / 30)
+            cr.set_source_rgba(0, 0, 0, 0.034 * (1 - i / 14) * shadow / 30)
             cr.fill()
         cr.restore()
         rise = math.ceil(S * (self.Z - 1) * 1.12) if tall > 0.2 else 0
@@ -3845,6 +3859,21 @@ class SettingsWindow(Gtk.Window):
                                tip='Shows a blurred picture of what was behind the dock when it appeared.')
         blur_st = self._scale(g, 'Blur strength', 'blur_strength', 1, 5, 1, lambda v: f'{int(v)}', integer=True)
         percent = lambda v: f'{int(v)}%'
+        motion = self._switch(g, 'Liquid animation', 'liquid_motion',
+                              tip='The glass swells round the icons under the pointer. Off: a still pane, the icons just grow.')
+        follow = Gtk.Switch(halign=Gtk.Align.END, valign=Gtk.Align.CENTER, active=liquid.follows(self.dock._liquid()))
+        self._row(g, 'Follow MacMint', follow, 'Uses the look set in MacMint Settings, Liquid Glass')
+
+        def keep(on):
+            now = liquid.chosen(on)
+            for key in ('seen', 'follow'):          # in this order: an old "seen" would mean "follows" again
+                self.cfg.set('liquid_' + key, now[key])
+
+        def followed(switch, _p):
+            if switch.get_active() != liquid.follows(self.dock._liquid()):
+                keep(switch.get_active())
+            sync()
+        follow.connect('notify::active', followed)
         glass = [self._scale(g, title, 'liquid_' + key, 0, 100, 1, percent, integer=True) for key, title in liquid.TITLES]
         again = Gtk.Button(label=tr('Reset'), halign=Gtk.Align.END)
         again.connect('clicked', lambda *_: [s.set_value(liquid.MIST[k]) for s, (k, _t) in zip(glass, liquid.TITLES)])
@@ -3886,8 +3915,11 @@ class SettingsWindow(Gtk.Window):
                 show(blur_sw, own and translucent)
                 show(blur_st, own and translucent and bool(self.cfg['blur']))
                 lq = own and theme == 'liquid'
-                for w in (*glass, glass_reset):
+                follow.set_active(liquid.follows(self.dock._liquid()))     # also "Apply to all" in MacMint Settings
+                for w in (motion, follow):
                     show(w, lq)
+                for w in (*glass, glass_reset):
+                    show(w, lq and not follow.get_active())
                 show(glass_note, lq and not self.dock.glass.ready)
                 on = on and not lq                     # the glass has an edge of its own
                 show(sw, not transparent and not lq)

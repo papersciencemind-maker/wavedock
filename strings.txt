@@ -849,3 +849,27 @@ Kính lỏng cần có MacMint và tự nghỉ khi pin yếu: lúc đó hiện k
 リキッドグラスには MacMint が必要で、バッテリー残量が少ないと休みます。その間は不透明で表示します。
 液态玻璃需要 MacMint，电量低时会暂停：期间显示不透明样式。
 리퀴드 글라스는 MacMint가 필요하며 배터리가 부족하면 쉽니다. 그동안 불투명으로 표시됩니다.
+
+Follow MacMint
+Theo MacMint
+MacMint に合わせる
+跟随 MacMint
+MacMint 따르기
+
+Uses the look set in MacMint Settings, Liquid Glass
+Dùng kiểu đặt trong MacMint Settings, mục Liquid Glass
+MacMint 設定の Liquid Glass で決めた見た目を使います
+使用 MacMint 设置中 Liquid Glass 页的外观
+MacMint 설정의 Liquid Glass에서 정한 모양을 사용합니다
+
+Liquid animation
+Hiệu ứng lỏng
+液体の動き
+液态动画
+액체 애니메이션
+
+The glass swells round the icons under the pointer. Off: a still pane, the icons just grow.
+Kính phồng quanh biểu tượng dưới con trỏ. Tắt: khung đứng yên, biểu tượng chỉ phóng to.
+ポインターの下のアイコンの周りでガラスがふくらみます。オフ：枠は動かず、アイコンだけ拡大します。
+玻璃在指针下的图标周围鼓起。关闭：边框静止，只放大图标。
+포인터 아래 아이콘 둘레로 유리가 부풉니다. 끔: 틀은 그대로이고 아이콘만 커집니다.

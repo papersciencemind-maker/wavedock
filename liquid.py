@@ -2,6 +2,7 @@
 glass (org.macmint.Glass on the session bus) under what the app paints. Without it, or while it rests (low battery, high
 contrast), `ready` is False and the app paints its solid look. The same file is used in WaveDock, GlassDeck and Media Deck."""
 import json
+import os
 
 from gi.repository import Gio, GLib
 
@@ -18,10 +19,59 @@ def clean(own):
             for k, v in MIST.items()}
 
 
+# ---- the look set in MacMint Settings, Liquid Glass, for everything that follows it (as in MacMint's glass.js).
+# An app keeps its own values beside "follow" (is MacMint's look used?) and "seen": the "applied" of MacMint's file when
+# that was chosen. "Apply to all" raises `applied`, and whoever has not seen it yet follows again.
+COMMON = os.path.join(GLib.get_user_config_dir(), "macmint", "glass.json")
+_read = [None, {}, 0]           # when the file was written, its values, its "applied"
+
+
+def common():
+    """-> (values, applied)"""
+    try:
+        when = os.stat(COMMON).st_mtime_ns
+    except OSError:
+        when = 0
+    if when != _read[0]:
+        try:
+            with open(COMMON, encoding="utf-8") as f:
+                saved = json.load(f)
+        except (OSError, ValueError):
+            saved = {}
+        saved = saved if isinstance(saved, dict) else {}
+        applied = saved.get("applied")
+        _read[:] = [when, clean(saved), applied if isinstance(applied, int) else 0]
+    return dict(_read[1]), _read[2]
+
+
+def follows(own):
+    own = own if isinstance(own, dict) else {}
+    seen = own.get("seen")
+    if common()[1] > (seen if isinstance(seen, int) else 0):
+        return True
+    if isinstance(own.get("follow"), bool):
+        return own["follow"]
+    return clean(own) == MIST           # never touched
+
+
+def look(own):
+    """The values in force."""
+    return common()[0] if follows(own) else clean(own)
+
+
+def chosen(follow):
+    """What to keep beside the values when the user picks one or the other."""
+    return {"follow": bool(follow), "seen": common()[1]}
+
+
 class LiquidGlass:
     def __init__(self, changed):
-        """changed() is called when `ready` turns."""
+        """changed() is called when `ready` turns, and when MacMint's look is another."""
         self.changed = changed
+        self.file = Gio.File.new_for_path(COMMON).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+        self.file.connect("changed", lambda _m, _f, _g, event: event in (
+            Gio.FileMonitorEvent.CHANGES_DONE_HINT, Gio.FileMonitorEvent.RENAMED, Gio.FileMonitorEvent.CREATED,
+            Gio.FileMonitorEvent.MOVED_IN) and self.changed())
         self.proxy = None
         self.told = {}              # window id -> what the extension was told last
         self.was = False
@@ -48,7 +98,7 @@ class LiquidGlass:
 
     @property
     def version(self):
-        """What the extension can do: 2 knows gleam, tiles and label."""
+        """What the extension can do: 2 knows gleam, tiles and label; 3 scene."""
         v = self.proxy.get_cached_property("Version") if self.there else None
         return v.get_uint32() if v is not None else 1
 
@@ -61,10 +111,12 @@ class LiquidGlass:
             self.changed()
 
     def show(self, window, x, y, w, h, corner, squircle=True, dark=False, alpha=1.0, mist=None, power=0, hump=None,
-             enter=None, leave=False, gleam=0, tiles=None, tile_corner=0, clip=None, label=None):
+             enter=None, leave=False, gleam=0, tiles=None, tile_corner=0, clip=None, label=None, scene=None, whole=False):
         """Glass behind this part of the window (its own pixels). corner: how long the rounding is along a side.
         hump: {x, h, flat, w, rise, turn}: where the glass swells round something (glass.js); enter, leave: see extension.js
-        gleam, tiles [(x, y, w, h)...], tile_corner, clip (from the glass's own corner), label {x, y, w, h, alpha}: from version 2"""
+        gleam, tiles [(x, y, w, h)...], tile_corner, clip (from the glass's own corner), label {x, y, w, h, alpha}: from version 2
+        scene {x, y, w, h, corner, panes: [{x, y, w, h, corner, power}...]}: a piece of wallpaper with glass on it, instead of
+        the one pane; clip then says how much of the window may be drawn on: from version 3"""
         gdk = window.get_window()
         if not (self.ready and gdk and hasattr(gdk, "get_xid")):
             return
@@ -76,6 +128,8 @@ class LiquidGlass:
             more["enter"] = enter
         if leave:
             more["leave"] = True
+        if whole:                   # from version 3: enter and leave fade the window too, the app need not
+            more["whole"] = True
         if gleam:
             more["gleam"] = gleam
         if tiles:
@@ -84,9 +138,12 @@ class LiquidGlass:
             more["clip"] = [round(v * k) for v in clip]
         if label:
             more["label"] = {name: round(v, 2) if name == "alpha" else round(v * k) for name, v in label.items()}
+        if scene:
+            grown = lambda o: {n: v if n == "power" else round(v * k, 1) for n, v in o.items() if n != "panes"}
+            more["scene"] = {**grown(scene), "panes": [grown(o) for o in scene["panes"]]}
         text = json.dumps({**more, "x": round(x * k), "y": round(y * k), "w": round(w * k), "h": round(h * k), "corner": round(corner * k, 1),
                            "squircle": bool(squircle), "unit": k, "dark": bool(dark), "power": power,
-                           "alpha": round(alpha, 2), "mist": clean(mist)})
+                           "alpha": round(alpha, 2), "mist": look(mist)})
         if self.told.get(gdk.get_xid()) != text:
             self.told[gdk.get_xid()] = text
             self._call("Show", GLib.Variant("(us)", (gdk.get_xid(), text)))
