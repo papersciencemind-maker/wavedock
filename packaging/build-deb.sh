@@ -12,6 +12,7 @@ install -Dm755 "$ROOT/wavedock.py"            "$PKG/usr/share/wavedock/wavedock.
 install -Dm644 "$ROOT/supervisor.py"          "$PKG/usr/share/wavedock/supervisor.py"
 install -Dm644 "$ROOT/wavedock_i18n.py"       "$PKG/usr/share/wavedock/wavedock_i18n.py"
 install -Dm644 "$ROOT/liquid.py"              "$PKG/usr/share/wavedock/liquid.py"
+install -Dm644 "$ROOT/wallpaper.py"           "$PKG/usr/share/wavedock/wallpaper.py"
 install -Dm644 "$ROOT/strings.txt"            "$PKG/usr/share/wavedock/strings.txt"
 install -Dm644 "$ROOT/data/wavedock.desktop"  "$PKG/usr/share/applications/wavedock.desktop"
 install -Dm644 "$ROOT/data/wavedock.svg"      "$PKG/usr/share/icons/hicolor/scalable/apps/wavedock.svg"

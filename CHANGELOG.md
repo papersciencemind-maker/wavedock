@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.1 — 2026-12-30
+- **Liquid Glass swells round the icons** that grow under the pointer, on every side of the screen, and follows it.
+- With Liquid Glass the dock comes out on a spring: a touch past its place, then it settles.
+- The glass and the icons now move in the same frame (needs MacMint 1.130.1).
+- With automatic colors the glass is light or dark by what is behind it, not by the theme.
+
 ## 1.9.0 — 2026-12-30
 - **New:** the Liquid Glass look: softly blurred glass whose edge bends what is behind, live, with nine settings. It needs MacMint 1.130 or later, which draws it; without it, or on a low battery, the dock is Solid.
 

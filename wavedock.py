@@ -88,8 +88,9 @@ import cairo  # noqa: E402
 import wavedock_i18n as i18n  # noqa: E402
 from wavedock_i18n import tr  # noqa: E402
 import liquid  # noqa: E402
+import wallpaper  # noqa: E402
 
-__version__ = '1.9.0'
+__version__ = '1.9.1'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -157,6 +158,51 @@ def approach(v, target, tau, dt):
         return target
     nv = target + (v - target) * math.exp(-dt / tau)
     return target if abs(nv - target) < 0.002 else nv
+
+
+class Spring:
+    """A value on a spring: it follows its target, runs a little past it and settles, as a drop of water does."""
+
+    def __init__(self, v=0.0):
+        self.v, self.speed = v, 0.0
+
+    def step(self, target, dt, pull, damp):
+        """pull: how quickly (radians a second); damp: 1 stops dead at the target, less swings past it. -> still moving?"""
+        while dt > 0:
+            h = min(dt, 0.004)
+            self.speed += (pull * pull * (target - self.v) - 2 * damp * pull * self.speed) * h
+            self.v += self.speed * h
+            dt -= h
+        if abs(target - self.v) < 0.002 and abs(self.speed) < 0.02:
+            self.v, self.speed = target, 0.0
+            return False
+        return True
+
+
+def swell(hump, thick, x, y, w, h, grow=0):
+    """The outline of a pill of glass that swells round the magnified icons, as points; the same stretch as in glass.js
+    (reach). It lies along the bottom, x, y, w, h without the hump; grow: that much further out."""
+    pts = []
+    r = min(w, h) / 2
+    n = max(2, int((w - 2 * r) / 5))
+    for u, v in _SQUIRCLE:
+        pts.append((x + w - r + u * r, y + r - v * r))
+    for u, v in _SQUIRCLE:
+        pts.append((x + w - r + v * r, y + h - r + u * r))
+    for u, v in _SQUIRCLE:
+        pts.append((x + r - u * r, y + h - r + v * r))
+    for u, v in _SQUIRCLE:
+        pts.append((x + r - v * r, y + r - u * r))
+    pts += [(x + r + (w - 2 * r) * i / n, y) for i in range(1, n)]
+    middle, foot, out = x + w / 2, y + h, []
+    for px, py in pts:
+        t = clamp((abs(px - middle - hump['x']) - hump['flat']) / hump['w'], 0, 1)
+        out.append((px, foot - (foot - py) * (1 + hump['h'] * 0.5 * (1 + math.cos(math.pi * t)) / thick)))
+    if grow:
+        cx = sum(p[0] for p in out) / len(out)
+        out = [(px + (grow if px > cx else -grow) * min(1, abs(px - cx) / max(1, w / 2 - r)), py + (grow if py > foot - thick / 2 else -grow))
+               for px, py in out]
+    return out
 
 
 def desktop_info(app_id):
@@ -852,6 +898,10 @@ class Dock(Gtk.Window):
         self.shown = self.cfg['hide_mode'] == 'never'
         self._overlap = False       # dodge mode: a window covers the dock area
         self.show_v = 1.0 if self.shown else 0.0
+        self.rise = Spring(self.show_v)     # Liquid Glass: how far the dock is out, and how far it swells round the icons
+        self.hump = Spring(0.0)
+        self.behind = wallpaper.Wallpaper(self.queue_draw)
+        self._behind_dark = (0.0, None)
         self.hover = 0.0
         self.hover_target = 0.0
         self.cursor_x = None        # smoothed pointer x used by the wave
@@ -1710,7 +1760,13 @@ class Dock(Gtk.Window):
 
         busy = False
         target_show = 1.0 if self.shown else 0.0
-        if self.show_v != target_show:
+        if self._liquid_now():
+            busy = self.rise.step(target_show, dt, 23 if self.shown else 27, 0.7 if self.shown else 1.0)
+            self.show_v = clamp(self.rise.v, 0.0, 1.0)
+            busy = self.hump.step(self.S * (self.Z - 1) * self.hover, dt, 42, 0.55) or busy
+        else:
+            self.rise.v, self.rise.speed = self.show_v, 0.0
+        if not self._liquid_now() and self.show_v != target_show:
             self.show_v = approach(self.show_v, target_show, 0.075, dt)
             busy = True
         if self.hover != self.hover_target:
@@ -1753,6 +1809,23 @@ class Dock(Gtk.Window):
         """The look now: Solid instead of Liquid Glass while there is none (no MacMint, low battery)."""
         theme = self.cfg['theme']
         return 'matte' if theme == 'liquid' and not self.glass.ready else theme
+
+    def _liquid_now(self):
+        return self._theme() == 'liquid' and not self._framed()
+
+    def _dark(self):
+        """Light or dark, for what stands on the background. Liquid Glass shows what is behind it, so with automatic
+        colours that decides: light glass over a dark picture would only be fog."""
+        if not self._liquid_now() or self.cfg['color_scheme'] in ('dark', 'light'):
+            return self.is_dark()
+        when, dark = self._behind_dark
+        if dark is None or time.monotonic() - when > 4:
+            L, m = self._L or self._layout(), self.mon
+            x, y, w, h = self._map_rect(L.rest_left, L.pill_y, L.rest_total, self.pill_h)
+            light = self.behind.brightness((self.win_x + x, self.win_y + y, w, h), (m.x, m.y, m.width, m.height))
+            dark = self.is_dark() if light is None else light < 0.45
+            self._behind_dark = (time.monotonic(), dark)
+        return dark
 
     def _liquid(self):
         return {k: self.cfg['liquid_' + k] for k in liquid.MIST}
@@ -1948,6 +2021,8 @@ class Dock(Gtk.Window):
         S = self.S
         e = self.show_v
         ease = 1 - (1 - e) ** 3
+        if self._liquid_now():
+            ease = self.rise.v
         slide = (1 - ease) * (self.margin + self.pill_h + S * (self.Z - 1) * self.hover + 10)
         sx, sy = {'left': (-slide, 0), 'right': (slide, 0)}.get(self.side, (0, slide))
         cr.new_path()
@@ -2008,7 +2083,7 @@ class Dock(Gtk.Window):
         if (self.cfg['show_labels'] and hover_slot and self.hover > 0.6 and not self.menu_open
                 and self.dragging is None and not self.preview.get_visible()):
             it, x0, w, bounce = hover_slot
-            self._draw_label(cr, it.name, x0 + w / 2, base - w - bounce - 8, (self.hover - 0.6) / 0.4)
+            self._draw_label(cr, it.name, x0 + w / 2, base - w - bounce - (8 + self.pad_top if self._liquid_now() else 8), (self.hover - 0.6) / 0.4)
         return False
 
     def _report_tab(self, x=None, y=0, width=0, height=0):
@@ -2079,6 +2154,43 @@ class Dock(Gtk.Window):
         cr.line_to(right, base - 0.5)
         cr.stroke()
 
+    def _draw_liquid(self, cr):
+        """The shadow of the glass, which Cinnamon draws under this window; and where that glass is. It swells round the
+        icons that grow under the pointer, and is a little narrower while it is on its way out."""
+        L, S, thick = self._L, self.S, self.pill_h
+        thin = L.total * clamp(self.rise.speed * 0.004, -0.03, 0.03)
+        x, y, w = L.left + thin / 2, L.pill_y, L.total - thin
+        tall = max(0.0, self.hump.v)
+        middle = self.cursor_x if self.cursor_x is not None else x + w / 2
+        k = (self.Z - 1) * self.hover
+        half = S * (1 + k * 0.8) / 2                        # as wide on top as the icon under the pointer
+        reach = max(0.5, float(self.cfg['zoom_range'])) * (S + self.G) * (1 + k / 2)
+        hump = {'x': middle - (x + w / 2), 'h': tall, 'flat': half, 'w': reach}
+        cr.save()                                           # the shadow stays outside: the glass lies under this window
+        cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+
+        def path(grow, down=0):
+            pts = [self._map_pt(px, py + down) for px, py in swell(hump, thick, x, y, w, thick, grow)]
+            cr.move_to(*pts[0])
+            for p in pts[1:]:
+                cr.line_to(*p)
+            cr.close_path()
+        cr.new_path()
+        cr.rectangle(-4000, -4000, 9000, 9000)
+        path(0)
+        cr.clip()
+        for i in range(1, 9):
+            path(i, 2)
+            cr.set_source_rgba(0, 0, 0, 0.02 * self.cfg['liquid_shadow'] / 30)
+            cr.fill()
+        cr.restore()
+        rise = math.ceil(S * (self.Z - 1) * 1.12) if tall > 0.2 else 0
+        squircle = self.cfg['corners'] == 'squircle'
+        gx, gy, gw, gh = self._map_rect(x, y - rise, w, thick + rise)
+        self.glass.show(self, gx + self._slide[0], gy + self._slide[1], gw, gh, min(w, thick) / 2 if squircle else min(thick / 2, S * 0.34),
+                        squircle, self._dark(), mist=self._liquid(), power=4 if squircle else 2,
+                        hump={**hump, 'rise': rise, 'turn': {'left': 1, 'right': 2}.get(self.side, 0)} if rise else None)
+
     def _draw_pill(self, cr, x, y, w, h, theme):
         r = min(h / 2, self.S * 0.34)
         x, y, w, h = self._map_rect(x, y, w, h)
@@ -2092,20 +2204,7 @@ class Dock(Gtk.Window):
                 return cairo.LinearGradient(x, 0, x + w, 0)
             return cairo.LinearGradient(0, y, 0, y + h)
         if theme == 'liquid':
-            squircle = self.cfg['corners'] == 'squircle'
-            cr.save()                                      # the shadow stays outside: the glass lies under this window
-            cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
-            cr.rectangle(x - 20, y - 20, w + 40, h + 40)
-            shape(cr, x, y, w, h, r)
-            cr.clip()
-            for i in range(1, 9):
-                shape(cr, x - i + sdx, y - i + sdy, w + 2 * i, h + 2 * i, r + i)
-                cr.set_source_rgba(0, 0, 0, 0.02 * self.cfg['liquid_shadow'] / 30)
-                cr.fill()
-            cr.restore()
-            self.glass.show(self, x + self._slide[0], y + self._slide[1], w, h, min(w, h) / 2 if squircle else r,
-                            squircle, self.is_dark(), mist=self._liquid(), power=4 if squircle else 2)
-            return
+            return self._draw_liquid(cr)
         if theme == 'matte':
             for i in range(1, 7):                          # soft depth
                 shape(cr, x - i + sdx, y - i + sdy, w + 2 * i, h + 2 * i, r + i)
@@ -2203,7 +2302,7 @@ class Dock(Gtk.Window):
         rounded_rect(cr, x, y, w, h, min(w, h) / 2)
         if self.see_through():
             cr.set_source_rgba(1, 1, 1, 0.75 * alpha)
-        elif self.is_dark():
+        elif self._dark():
             cr.set_source_rgba(1, 1, 1, 0.28 * alpha)
         else:
             cr.set_source_rgba(0, 0, 0, 0.25 * alpha)
@@ -2256,7 +2355,7 @@ class Dock(Gtk.Window):
             k = min(n, 3)
             sp = r * 3.2
             shapes = [(cx + (i - (k - 1) / 2) * sp - r, cy - r, 2 * r, 2 * r) for i in range(k)]
-            color = (1, 1, 1, 0.9) if (halo or self.is_dark()) else (0.15, 0.15, 0.18, 0.85)
+            color = (1, 1, 1, 0.9) if (halo or self._dark()) else (0.15, 0.15, 0.18, 0.85)
         shapes = [self._map_rect(*sh) for sh in shapes]
         if halo:   # keep indicators readable over any wallpaper without a background
             for x, y, w, h in shapes:

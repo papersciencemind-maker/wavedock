@@ -54,13 +54,22 @@ class LiquidGlass:
             self.was = now
             self.changed()
 
-    def show(self, window, x, y, w, h, corner, squircle=True, dark=False, alpha=1.0, mist=None, power=0):
-        """Glass behind this part of the window (its own pixels). corner: how long the rounding is along a side."""
+    def show(self, window, x, y, w, h, corner, squircle=True, dark=False, alpha=1.0, mist=None, power=0, hump=None,
+             enter=None, leave=False):
+        """Glass behind this part of the window (its own pixels). corner: how long the rounding is along a side.
+        hump: {x, h, flat, w, rise, turn}: where the glass swells round something (glass.js); enter, leave: see extension.js"""
         gdk = window.get_window()
         if not (self.ready and gdk and hasattr(gdk, "get_xid")):
             return
         k = window.get_scale_factor()
-        text = json.dumps({"x": round(x * k), "y": round(y * k), "w": round(w * k), "h": round(h * k), "corner": round(corner * k, 1),
+        more = {}
+        if hump:
+            more["hump"] = {name: v if name == "turn" else round(v * k, 1) for name, v in hump.items()}
+        if enter:
+            more["enter"] = enter
+        if leave:
+            more["leave"] = True
+        text = json.dumps({**more, "x": round(x * k), "y": round(y * k), "w": round(w * k), "h": round(h * k), "corner": round(corner * k, 1),
                            "squircle": bool(squircle), "unit": k, "dark": bool(dark), "power": power,
                            "alpha": round(alpha, 2), "mist": clean(mist)})
         if self.told.get(gdk.get_xid()) != text:
