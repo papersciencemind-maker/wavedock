@@ -7,6 +7,8 @@ A fluid, workspace-aware dock for <b>Linux Mint Cinnamon</b>.<br>
 macOS-style wave magnification · Plank-like simplicity · strict per-workspace behaviour.
 </p>
 
+☕ Support my work: https://ko-fi.com/jimmakearts
+
 <p align="center"><img src="docs/screenshot.png" alt="WaveDock in its Clear, Frosted and Solid looks"></p>
 
 ## Features
