@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.8.4 — 2026-12-30
+- **Changed:** the Solid look is fully opaque; it let 3% of what is behind through.
+
 ## 1.8.3 — 2026-12-29
 - **Fixed:** clicking a web app (Google Keep, Drive…) could open a new window every time, because its window was taken for the browser's. This happened with apps installed by an older Chrome, whose launcher still names the window the old way, and with Web App Manager apps that share the browser's profile. ([#1](https://github.com/papersciencemind-maker/wavedock/issues/1))
 

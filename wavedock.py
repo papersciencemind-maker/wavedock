@@ -88,7 +88,7 @@ import cairo  # noqa: E402
 import wavedock_i18n as i18n  # noqa: E402
 from wavedock_i18n import tr  # noqa: E402
 
-__version__ = '1.8.3'
+__version__ = '1.8.4'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -2082,9 +2082,9 @@ class Dock(Gtk.Window):
             shape(cr, x, y, w, h, r)
             dark = self.is_dark()
             if dark:
-                cr.set_source_rgba(0.145, 0.153, 0.172, 0.97)
+                cr.set_source_rgb(0.145, 0.153, 0.172)
             else:
-                cr.set_source_rgba(0.93, 0.93, 0.945, 0.97)
+                cr.set_source_rgb(0.93, 0.93, 0.945)
             cr.fill_preserve()
             g = sheen()
             g.add_color_stop_rgba(0, 1, 1, 1, 0.06)

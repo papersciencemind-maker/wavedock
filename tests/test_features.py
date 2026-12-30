@@ -165,7 +165,7 @@ def bg_opacity(d):
     t.check('translucent opacity leaves the border alone', all(r[1][0] > 240 for r in res.values()), res)
     d.cfg.set('theme', 'matte', save=False)
     d.cfg.set('translucent_opacity', 0.0, save=False)
-    t.check('translucent opacity does not affect Matte', probe()[0] > 0.95)
+    t.check('translucent opacity does not affect Solid, which nothing shows through', probe()[0] > 0.99)
 
 
 def corners(d):
