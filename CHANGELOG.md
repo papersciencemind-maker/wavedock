@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.9.0 — 2026-12-30
+- **New:** the Liquid Glass look: softly blurred glass whose edge bends what is behind, live, with nine settings. It needs MacMint 1.130 or later, which draws it; without it, or on a low battery, the dock is Solid.
+
 ## 1.8.4 — 2026-12-30
 - **Changed:** the Solid look is fully opaque; it let 3% of what is behind through.
 

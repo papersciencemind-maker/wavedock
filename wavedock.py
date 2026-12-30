@@ -87,8 +87,9 @@ import cairo  # noqa: E402
 
 import wavedock_i18n as i18n  # noqa: E402
 from wavedock_i18n import tr  # noqa: E402
+import liquid  # noqa: E402
 
-__version__ = '1.8.4'
+__version__ = '1.9.0'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -97,7 +98,7 @@ CONFIG_FILE = os.path.join(CONFIG_DIR, 'config.json')
 AUTOSTART_FILE = os.path.join(GLib.get_user_config_dir(), 'autostart', 'wavedock.desktop')
 
 # the names are the ones every app of the family uses for the same look; the keys stay as they were
-THEMES = [('transparent', 'Clear'), ('translucent', 'Frosted'), ('matte', 'Solid')]
+THEMES = [('transparent', 'Clear'), ('liquid', 'Liquid Glass'), ('translucent', 'Frosted'), ('matte', 'Solid')]
 
 DEFAULTS = {
     'hide_mode': 'always',   # always | dodge (hide when a window covers it) | never
@@ -120,6 +121,7 @@ DEFAULTS = {
     'translucent_opacity': 0.42,  # background of the Frosted look, 0..1 (not the border)
     'blur': True,            # Frosted: blur what is behind the dock
     'blur_strength': 3,      # 1 (light) .. 5 (strong)
+    **{'liquid_' + k: v for k, v in liquid.MIST.items()},     # the settings of Liquid Glass, 0..100
     'corners': 'squircle',   # squircle | round: corner shape of the background and border
     'border': True,          # outline around the dock's background (Frosted, Solid)
     'border_transparent': False,  # outline around the icons in the Clear look
@@ -959,6 +961,7 @@ class Dock(Gtk.Window):
 
     # ----- window setup ---------------------------------------------------
     def _setup_window(self):
+        self.glass = liquid.LiquidGlass(self.queue_draw)
         self.set_title(APP_NAME)
         self.set_decorated(False)
         self.set_resizable(False)
@@ -1387,6 +1390,8 @@ class Dock(Gtk.Window):
                 self.app.sync_docks()
         elif key in ('color_scheme', 'accent'):
             self._on_theme_changed()
+        elif key.startswith('liquid_'):
+            self.queue_draw()
         elif key in ('blur', 'theme', 'translucent_opacity'):
             if self._blur_on() and self._backdrop_raw is None:
                 self.refresh_backdrop()
@@ -1743,6 +1748,15 @@ class Dock(Gtk.Window):
         return True
 
     # ----- drawing ---------------------------------------------------------------
+    # ----- Liquid Glass, drawn by MacMint's Cinnamon extension ---------------------
+    def _theme(self):
+        """The look now: Solid instead of Liquid Glass while there is none (no MacMint, low battery)."""
+        theme = self.cfg['theme']
+        return 'matte' if theme == 'liquid' and not self.glass.ready else theme
+
+    def _liquid(self):
+        return {k: self.cfg['liquid_' + k] for k in liquid.MIST}
+
     # ----- blur behind the Frosted background ---------------------------------------
     def _blur_on(self):
         return self.cfg['theme'] == 'translucent' and bool(self.cfg['blur'])
@@ -1893,7 +1907,7 @@ class Dock(Gtk.Window):
         background is still the wallpaper, just softer, so the same rule applies.)"""
         if self._framed():
             return False
-        theme = self.cfg['theme']
+        theme = self._theme()
         return theme == 'transparent' or (
             theme == 'translucent' and float(self.cfg['translucent_opacity']) < 0.6)
 
@@ -1926,6 +1940,7 @@ class Dock(Gtk.Window):
             cr.rectangle(FRAME_EDGE + r, self.H - FRAME_EDGE - 1, self.W - 2 * (FRAME_EDGE + r), 1)
         if (self.show_v <= 0.001 and not self.shown) or self._blank:
             self._report_tab()
+            self.glass.hide(self)
             if look:
                 cr.fill()
             return False
@@ -1939,7 +1954,9 @@ class Dock(Gtk.Window):
         cr.translate(sx, sy)
         self._slide = (sx, sy)
 
-        theme = self.cfg['theme']
+        theme = self._theme()
+        if look or theme != 'liquid' or not L.slots:
+            self.glass.hide(self)
         if look:
             cr.translate(-sx, -sy)
             self._draw_frame_tab(cr, L, look, sy)
@@ -2074,6 +2091,21 @@ class Dock(Gtk.Window):
             if self.side == 'right':
                 return cairo.LinearGradient(x, 0, x + w, 0)
             return cairo.LinearGradient(0, y, 0, y + h)
+        if theme == 'liquid':
+            squircle = self.cfg['corners'] == 'squircle'
+            cr.save()                                      # the shadow stays outside: the glass lies under this window
+            cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+            cr.rectangle(x - 20, y - 20, w + 40, h + 40)
+            shape(cr, x, y, w, h, r)
+            cr.clip()
+            for i in range(1, 9):
+                shape(cr, x - i + sdx, y - i + sdy, w + 2 * i, h + 2 * i, r + i)
+                cr.set_source_rgba(0, 0, 0, 0.02 * self.cfg['liquid_shadow'] / 30)
+                cr.fill()
+            cr.restore()
+            self.glass.show(self, x + self._slide[0], y + self._slide[1], w, h, min(w, h) / 2 if squircle else r,
+                            squircle, self.is_dark(), mist=self._liquid(), power=4 if squircle else 2)
+            return
         if theme == 'matte':
             for i in range(1, 7):                          # soft depth
                 shape(cr, x - i + sdx, y - i + sdy, w + 2 * i, h + 2 * i, r + i)
@@ -3689,6 +3721,12 @@ class SettingsWindow(Gtk.Window):
         blur_sw = self._switch(g, 'Blur what is behind', 'blur',
                                tip='Shows a blurred picture of what was behind the dock when it appeared.')
         blur_st = self._scale(g, 'Blur strength', 'blur_strength', 1, 5, 1, lambda v: f'{int(v)}', integer=True)
+        percent = lambda v: f'{int(v)}%'
+        glass = [self._scale(g, title, 'liquid_' + key, 0, 100, 1, percent, integer=True) for key, title in liquid.TITLES]
+        again = Gtk.Button(label=tr('Reset'), halign=Gtk.Align.END)
+        again.connect('clicked', lambda *_: [s.set_value(liquid.MIST[k]) for s, (k, _t) in zip(glass, liquid.TITLES)])
+        glass_reset = self._row(g, 'Liquid Glass settings', again)
+        glass_note = self._hint(g, 'Liquid Glass needs MacMint and rests on a low battery: Solid is shown until then.')
         scheme = self._combo(g, 'Colors', 'color_scheme', [('auto', 'Follow system'), ('dark', 'Dark'), ('light', 'Light')])
         self._color(g, 'Accent color', 'accent', 'System', self.dock._accent)
         self._switch(g, 'Unread counts and progress bars on icons', 'badges')
@@ -3724,9 +3762,14 @@ class SettingsWindow(Gtk.Window):
                 show(bg_op, own and translucent)
                 show(blur_sw, own and translucent)
                 show(blur_st, own and translucent and bool(self.cfg['blur']))
-                show(sw, not transparent)
+                lq = own and theme == 'liquid'
+                for w in (*glass, glass_reset):
+                    show(w, lq)
+                show(glass_note, lq and not self.dock.glass.ready)
+                on = on and not lq                     # the glass has an edge of its own
+                show(sw, not transparent and not lq)
                 show(sw_t, transparent)
-                show(shape, not transparent or on)     # no background and no border: no shape
+                show(shape, not transparent or on or lq)     # no background and no border: no shape
                 for w in (col, op, bw):
                     show(w, on)
                 for w in shape_part:

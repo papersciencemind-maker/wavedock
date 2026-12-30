@@ -771,3 +771,81 @@ Thêm ứng dụng
 アプリを追加
 添加应用
 앱 추가
+
+Liquid Glass
+Kính lỏng
+リキッドグラス
+液态玻璃
+리퀴드 글라스
+
+Layer strength
+Độ dày lớp kính
+ガラスの濃さ
+玻璃浓度
+유리 농도
+
+Blur
+Độ nhòe
+ぼかし
+模糊
+흐림
+
+Refraction
+Bẻ cong
+屈折
+折射
+굴절
+
+Edge width
+Độ rộng mép
+縁の幅
+边缘宽度
+가장자리 너비
+
+Edge softness
+Độ mềm của mép
+縁のやわらかさ
+边缘柔和度
+가장자리 부드러움
+
+Dispersion
+Tách màu
+分散
+色散
+분산
+
+Rim light
+Viền sáng
+縁の光
+边缘高光
+가장자리 빛
+
+Shadow
+Đổ bóng
+シャドウ
+阴影
+그림자
+
+Grain
+Độ hạt
+粒子
+颗粒
+입자
+
+Reset
+Đặt lại
+リセット
+重置
+재설정
+
+Liquid Glass settings
+Cài đặt kính lỏng
+リキッドグラスの設定
+液态玻璃设置
+리퀴드 글라스 설정
+
+Liquid Glass needs MacMint and rests on a low battery: Solid is shown until then.
+Kính lỏng cần có MacMint và tự nghỉ khi pin yếu: lúc đó hiện kiểu Đặc.
+リキッドグラスには MacMint が必要で、バッテリー残量が少ないと休みます。その間は不透明で表示します。
+液态玻璃需要 MacMint，电量低时会暂停：期间显示不透明样式。
+리퀴드 글라스는 MacMint가 필요하며 배터리가 부족하면 쉽니다. 그동안 불투명으로 표시됩니다.
