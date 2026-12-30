@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.2 — 2026-12-30
+- **Liquid Glass looks like a drop of glass**: full round ends, the swell lies close round the icons, and the light falls from the top left instead of drawing an even white line round the dock (needs MacMint 1.130.3).
+- With Liquid Glass the app name over an icon stands on glass too.
+- The app name beside a dock on the left or right side is no longer cut off.
+
 ## 1.9.1 — 2026-12-30
 - **Liquid Glass swells round the icons** that grow under the pointer, on every side of the screen, and follows it.
 - With Liquid Glass the dock comes out on a spring: a touch past its place, then it settles.

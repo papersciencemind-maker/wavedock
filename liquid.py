@@ -46,6 +46,12 @@ class LiquidGlass:
         resting = self.proxy.get_cached_property("Resting") if self.there else None
         return resting is not None and not resting.get_string()
 
+    @property
+    def version(self):
+        """What the extension can do: 2 knows gleam, tiles and label."""
+        v = self.proxy.get_cached_property("Version") if self.there else None
+        return v.get_uint32() if v is not None else 1
+
     def _look(self, new_owner=False):
         if new_owner:               # Cinnamon was restarted: it knows of no window
             self.told.clear()
@@ -55,9 +61,10 @@ class LiquidGlass:
             self.changed()
 
     def show(self, window, x, y, w, h, corner, squircle=True, dark=False, alpha=1.0, mist=None, power=0, hump=None,
-             enter=None, leave=False):
+             enter=None, leave=False, gleam=0, tiles=None, tile_corner=0, clip=None, label=None):
         """Glass behind this part of the window (its own pixels). corner: how long the rounding is along a side.
-        hump: {x, h, flat, w, rise, turn}: where the glass swells round something (glass.js); enter, leave: see extension.js"""
+        hump: {x, h, flat, w, rise, turn}: where the glass swells round something (glass.js); enter, leave: see extension.js
+        gleam, tiles [(x, y, w, h)...], tile_corner, clip (from the glass's own corner), label {x, y, w, h, alpha}: from version 2"""
         gdk = window.get_window()
         if not (self.ready and gdk and hasattr(gdk, "get_xid")):
             return
@@ -69,6 +76,14 @@ class LiquidGlass:
             more["enter"] = enter
         if leave:
             more["leave"] = True
+        if gleam:
+            more["gleam"] = gleam
+        if tiles:
+            more.update(tiles=[[round(v * k, 1) for v in t] for t in tiles], tile_corner=round(tile_corner * k, 1))
+        if clip:
+            more["clip"] = [round(v * k) for v in clip]
+        if label:
+            more["label"] = {name: round(v, 2) if name == "alpha" else round(v * k) for name, v in label.items()}
         text = json.dumps({**more, "x": round(x * k), "y": round(y * k), "w": round(w * k), "h": round(h * k), "corner": round(corner * k, 1),
                            "squircle": bool(squircle), "unit": k, "dark": bool(dark), "power": power,
                            "alpha": round(alpha, 2), "mist": clean(mist)})

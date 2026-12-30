@@ -90,7 +90,7 @@ from wavedock_i18n import tr  # noqa: E402
 import liquid  # noqa: E402
 import wallpaper  # noqa: E402
 
-__version__ = '1.9.1'
+__version__ = '1.9.2'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -179,19 +179,20 @@ class Spring:
         return True
 
 
-def swell(hump, thick, x, y, w, h, grow=0):
+def swell(hump, thick, x, y, w, h, grow=0, r=None, power=4.0):
     """The outline of a pill of glass that swells round the magnified icons, as points; the same stretch as in glass.js
-    (reach). It lies along the bottom, x, y, w, h without the hump; grow: that much further out."""
+    (reach). It lies along the bottom, x, y, w, h without the hump; grow: that much further out; r, power: its corners."""
     pts = []
-    r = min(w, h) / 2
+    r = min(w, h) / 2 if r is None else min(r, w / 2, h / 2)
+    curve = [(math.sin(i * math.pi / 48) ** (2 / power), math.cos(i * math.pi / 48) ** (2 / power)) for i in range(24)] + [(1.0, 0.0)]
     n = max(2, int((w - 2 * r) / 5))
-    for u, v in _SQUIRCLE:
+    for u, v in curve:
         pts.append((x + w - r + u * r, y + r - v * r))
-    for u, v in _SQUIRCLE:
+    for u, v in curve:
         pts.append((x + w - r + v * r, y + h - r + u * r))
-    for u, v in _SQUIRCLE:
+    for u, v in curve:
         pts.append((x + r - u * r, y + h - r + v * r))
-    for u, v in _SQUIRCLE:
+    for u, v in curve:
         pts.append((x + r - v * r, y + r - u * r))
     pts += [(x + r + (w - 2 * r) * i / n, y) for i in range(1, n)]
     middle, foot, out = x + w / 2, y + h, []
@@ -900,6 +901,7 @@ class Dock(Gtk.Window):
         self.show_v = 1.0 if self.shown else 0.0
         self.rise = Spring(self.show_v)     # Liquid Glass: how far the dock is out, and how far it swells round the icons
         self.hump = Spring(0.0)
+        self._tag_text, self._tag_at = '', 0.0          # the name over the icon, and since when
         self.behind = wallpaper.Wallpaper(self.queue_draw)
         self._behind_dark = (0.0, None)
         self.hover = 0.0
@@ -1059,7 +1061,8 @@ class Dock(Gtk.Window):
         self.ind_h = max(8, round(S * 0.18))
         self.pill_h = S + self.pad_top + self.ind_h
         self.margin = FRAME_EDGE + 3 if self._framed() else int(c['bottom_margin'])
-        self.label_room = 40 if c['show_labels'] else 4
+        # beside a dock on the left or right a name lies lengthways
+        self.label_room = (260 if c['position'] in ('left', 'right') else 40) if c['show_labels'] else 4
         self.max_icon = int(math.ceil(S * self.Z))
         self.H = int(self.margin + self.pill_h + max(S * (self.Z - 1), S * 0.4) + self.label_room + 6)
 
@@ -1795,6 +1798,8 @@ class Dock(Gtk.Window):
         if self.dragging is not None:
             busy = True
 
+        if time.monotonic() - self._tag_at < 0.10:
+            busy = True
         self._L = self._layout()
         self._apply_region()
         self.queue_draw()
@@ -2030,6 +2035,7 @@ class Dock(Gtk.Window):
         self._slide = (sx, sy)
 
         theme = self._theme()
+        self._pane = self._tag = None
         if look or theme != 'liquid' or not L.slots:
             self.glass.hide(self)
         if look:
@@ -2084,6 +2090,8 @@ class Dock(Gtk.Window):
                 and self.dragging is None and not self.preview.get_visible()):
             it, x0, w, bounce = hover_slot
             self._draw_label(cr, it.name, x0 + w / 2, base - w - bounce - (8 + self.pad_top if self._liquid_now() else 8), (self.hover - 0.6) / 0.4)
+        if self._pane:
+            self.glass.show(self, **self._pane, label=self._tag)
         return False
 
     def _report_tab(self, x=None, y=0, width=0, height=0):
@@ -2163,14 +2171,16 @@ class Dock(Gtk.Window):
         tall = max(0.0, self.hump.v)
         middle = self.cursor_x if self.cursor_x is not None else x + w / 2
         k = (self.Z - 1) * self.hover
-        half = S * (1 + k * 0.8) / 2                        # as wide on top as the icon under the pointer
+        half = S * 0.45                                     # close round the wave of icons, corners included
         reach = max(0.5, float(self.cfg['zoom_range'])) * (S + self.G) * (1 + k / 2)
         hump = {'x': middle - (x + w / 2), 'h': tall, 'flat': half, 'w': reach}
+        # full, soft ends, as a drop has; "rounded" keeps the tighter corners of the other looks
+        r, power = (thick / 2, 2.6) if self.cfg['corners'] == 'squircle' else (min(thick / 2, S * 0.34), 2.0)
         cr.save()                                           # the shadow stays outside: the glass lies under this window
         cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
 
         def path(grow, down=0):
-            pts = [self._map_pt(px, py + down) for px, py in swell(hump, thick, x, y, w, thick, grow)]
+            pts = [self._map_pt(px, py + down) for px, py in swell(hump, thick, x, y, w, thick, grow, r, power)]
             cr.move_to(*pts[0])
             for p in pts[1:]:
                 cr.line_to(*p)
@@ -2179,17 +2189,17 @@ class Dock(Gtk.Window):
         cr.rectangle(-4000, -4000, 9000, 9000)
         path(0)
         cr.clip()
-        for i in range(1, 9):
-            path(i, 2)
-            cr.set_source_rgba(0, 0, 0, 0.02 * self.cfg['liquid_shadow'] / 30)
+        for i in range(1, 13):
+            path(i * 0.9, 2.5)
+            cr.set_source_rgba(0, 0, 0, 0.034 * (1 - i / 14) * self.cfg['liquid_shadow'] / 30)
             cr.fill()
         cr.restore()
         rise = math.ceil(S * (self.Z - 1) * 1.12) if tall > 0.2 else 0
-        squircle = self.cfg['corners'] == 'squircle'
         gx, gy, gw, gh = self._map_rect(x, y - rise, w, thick + rise)
-        self.glass.show(self, gx + self._slide[0], gy + self._slide[1], gw, gh, min(w, thick) / 2 if squircle else min(thick / 2, S * 0.34),
-                        squircle, self._dark(), mist=self._liquid(), power=4 if squircle else 2,
-                        hump={**hump, 'rise': rise, 'turn': {'left': 1, 'right': 2}.get(self.side, 0)} if rise else None)
+        # told once the label is known too: both are drawn by Cinnamon
+        self._pane = dict(x=gx + self._slide[0], y=gy + self._slide[1], w=gw, h=gh, corner=r, dark=self._dark(),
+                          mist=self._liquid(), power=power, gleam=1,
+                          hump={**hump, 'rise': rise, 'turn': {'left': 1, 'right': 2}.get(self.side, 0)} if rise else None)
 
     def _draw_pill(self, cr, x, y, w, h, theme):
         r = min(h / 2, self.S * 0.34)
@@ -2383,13 +2393,27 @@ class Dock(Gtk.Window):
         else:
             bx, by = clamp(ax - bw / 2, 4, self.W - bw - 4), max(2, ay - bh)
         cr.save()
-        dark = self.is_dark()
-        rounded_rect(cr, bx, by, bw, bh, bh / 2)
-        cr.set_source_rgba(*((0.09, 0.09, 0.11) if dark else (0.98, 0.98, 0.99)), (0.86 if dark else 0.94) * alpha)
-        cr.fill_preserve()
-        cr.set_source_rgba(*((1, 1, 1) if dark else (0, 0, 0)), 0.12 * alpha)
-        cr.set_line_width(1)
-        cr.stroke()
+        dark = self._dark()
+        if self._pane and self.glass.version >= 2:          # on a drop of the same glass; a new name comes up softly
+            now = time.monotonic()
+            if text != self._tag_text:
+                self._tag_text, self._tag_at = text, now
+            alpha *= clamp((now - self._tag_at) / 0.06, 0, 1)
+            bx, by = round(bx), round(by)
+            self._tag = {'x': bx + self._slide[0], 'y': by + self._slide[1], 'w': bw, 'h': bh, 'alpha': alpha}
+            for i in range(1, 6):
+                cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)      # its shadow stays outside
+                rounded_rect(cr, bx - i, by - i + 1.5, bw + 2 * i, bh + 2 * i, bh / 2 + i)
+                rounded_rect(cr, bx, by, bw, bh, bh / 2)
+                cr.set_source_rgba(0, 0, 0, 0.03 * alpha)
+                cr.fill()
+        else:
+            rounded_rect(cr, bx, by, bw, bh, bh / 2)
+            cr.set_source_rgba(*((0.09, 0.09, 0.11) if dark else (0.98, 0.98, 0.99)), (0.86 if dark else 0.94) * alpha)
+            cr.fill_preserve()
+            cr.set_source_rgba(*((1, 1, 1) if dark else (0, 0, 0)), 0.12 * alpha)
+            cr.set_line_width(1)
+            cr.stroke()
         cr.move_to(round(bx + 11), round(by + 5))
         cr.set_source_rgba(*((1, 1, 1) if dark else (0.1, 0.1, 0.12)), alpha)
         PangoCairo.show_layout(cr, layout)
