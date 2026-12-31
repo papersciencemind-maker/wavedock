@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.10.1 — 2026-12-31
+- The dock is on the edge of the screen again, and centered, after the display scale was changed in System Settings (150% and back to 100%, for example). It used to stay where the old scale had it until it was restarted.
+
 ## 1.10.0 — 2026-12-30
 - Liquid Glass: the liquid animation can be switched off; the glass is then a still pane and the icons just grow
 - Liquid Glass can follow the look set in MacMint Settings, for all apps at once

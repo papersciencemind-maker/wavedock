@@ -90,7 +90,7 @@ from wavedock_i18n import tr  # noqa: E402
 import liquid  # noqa: E402
 import wallpaper  # noqa: E402
 
-__version__ = '1.10.0'
+__version__ = '1.10.1'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -224,10 +224,32 @@ def plug_name(screen, i):
         return screen.get_monitor_plug_name(i)
 
 
+def grab_root(x, y, w, h, scale):
+    """The same, asked from the X server itself: after a change of the display scale GTK keeps the old size
+    of the root window for good, and would cut the picture off there."""
+    try:
+        from Xlib import X, display
+        d = display.Display()
+        try:
+            root = d.screen().root
+            size = root.get_geometry()
+            x, y, w, h = max(0, x * scale), max(0, y * scale), w * scale, h * scale
+            w, h = min(w, size.width - x), min(h, size.height - y)
+            data = bytearray(root.get_image(x, y, w, h, X.ZPixmap, 0xffffffff).data)
+        finally:
+            d.close()
+        return Gdk.pixbuf_get_from_surface(
+            cairo.ImageSurface.create_for_data(data, cairo.FORMAT_RGB24, w, h, w * 4), 0, 0, w, h)
+    except Exception:
+        return None
+
+
 def grab_screen(x, y, w, h):
     """What is on screen in this rectangle (root coordinates), as the compositor shows it."""
     root = Gdk.get_default_root_window()
     disp = Gdk.Display.get_default()
+    if root.get_width() != Gdk.Screen.get_default().get_width():
+        return grab_root(int(x), int(y), int(w), int(h), root.get_scale_factor())
     disp.error_trap_push()
     try:
         return Gdk.pixbuf_get_from_window(root, int(x), int(y), int(w), int(h))
@@ -886,6 +908,7 @@ class Dock(Gtk.Window):
         # an extra dock for one more screen ("every monitor"): no shortcuts or settings of its own
         self.screen_name = screen_name
         self._gone = False
+        self._screen_due = 0
         self.cfg = app.cfg
         self.apps = AppIndex()
         self.apps.on_changed = self._on_apps_changed
@@ -1053,6 +1076,10 @@ class Dock(Gtk.Window):
         disp.connect('monitor-added', lambda *a: self._place_window())
         disp.connect('monitor-removed', lambda *a: self._place_window())
         self.get_screen().connect('size-changed', lambda *a: self._place_window())
+        # Another display scale: the resolution changes first and the scale after it, which 'size-changed' does
+        # not tell. Without these the dock stays where the old scale had it.
+        self.get_screen().connect('monitors-changed', self._screen_changed)
+        self.connect('notify::scale-factor', self._screen_changed)
 
     def _compute_metrics(self):
         c = self.cfg
@@ -1120,6 +1147,16 @@ class Dock(Gtk.Window):
         if self.side == 'right':
             return (wy, wx)
         return (wx, wy)
+
+    def _screen_changed(self, *_):
+        if not self._screen_due:            # both come at once: place it when GTK is done with the change
+            self._screen_due = GLib.timeout_add(60, self._screen_settled)
+
+    def _screen_settled(self):
+        self._screen_due = 0
+        if not self._gone:
+            self._place_window()
+        return False
 
     def _place_window(self):
         self.side = self.cfg['position'] if self.cfg['position'] in ('bottom', 'left', 'right') else 'bottom'
