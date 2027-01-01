@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.11.0 — 2027-01-01
+- **A new color panel** for the accent and border colors, opening right under the button: ready-made colors, a field to drag in, a box for the color code (#rrggbb or #rgb), a button that copies it, and an eyedropper for any point on the screen.
+- The colors used last are shared with MacMint Settings, GlassDeck and Lumi.
+
 ## 1.10.1 — 2026-12-31
 - The dock is on the edge of the screen again, and centered, after the display scale was changed in System Settings (150% and back to 100%, for example). It used to stay where the old scale had it until it was restarted.
 

@@ -873,3 +873,33 @@ Kính phồng quanh biểu tượng dưới con trỏ. Tắt: khung đứng yên
 ポインターの下のアイコンの周りでガラスがふくらみます。オフ：枠は動かず、アイコンだけ拡大します。
 玻璃在指针下的图标周围鼓起。关闭：边框静止，只放大图标。
 포인터 아래 아이콘 둘레로 유리가 부풉니다. 끔: 틀은 그대로이고 아이콘만 커집니다.
+
+Pick a color from the screen
+Hút màu trên màn hình
+画面から色を取得
+从屏幕取色
+화면에서 색 추출
+
+Color code, such as #0a84ff
+Mã màu, ví dụ #0a84ff
+カラーコード（例：#0a84ff）
+颜色代码，例如 #0a84ff
+색상 코드(예: #0a84ff)
+
+Copy the color code
+Chép mã màu
+カラーコードをコピー
+复制颜色代码
+색상 코드 복사
+
+Click to pick  ·  Esc to cancel
+Bấm để lấy màu  ·  Esc để hủy
+クリックで取得  ·  Esc で中止
+点击取色  ·  Esc 取消
+클릭하여 추출  ·  Esc로 취소
+
+Recent
+Gần đây
+最近使った色
+最近使用
+최근 사용

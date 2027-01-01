@@ -87,10 +87,13 @@ import cairo  # noqa: E402
 
 import wavedock_i18n as i18n  # noqa: E402
 from wavedock_i18n import tr  # noqa: E402
+import colorpick  # noqa: E402
 import liquid  # noqa: E402
 import wallpaper  # noqa: E402
 
-__version__ = '1.10.1'
+colorpick.tr = tr
+
+__version__ = '1.11.0'
 APP_NAME = 'WaveDock'
 APP_ID = 'io.github.wavedock'
 PRGNAME = 'wavedock'
@@ -3820,7 +3823,7 @@ class SettingsWindow(Gtk.Window):
         """A colour button with an 'automatic' tick box; '' in the config means automatic."""
         box = Gtk.Box(spacing=8, halign=Gtk.Align.END)
         auto = Gtk.CheckButton.new_with_label(tr(auto_label))
-        btn = Gtk.ColorButton()
+        btn = colorpick.ColorButton()
         rgba = Gdk.RGBA()
         if not (self.cfg[key] and rgba.parse(self.cfg[key])):
             rgba.red, rgba.green, rgba.blue = auto_rgb()
