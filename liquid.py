@@ -13,6 +13,11 @@ TITLES = (("strength", "Layer strength"), ("blur", "Blur"), ("refraction", "Refr
           ("softness", "Edge softness"), ("dispersion", "Dispersion"), ("rim", "Rim light"), ("shadow", "Shadow"), ("grain", "Grain"))
 
 
+# Frosted, drawn by the same extension: a light blur under an even layer, without the bent edge. An extension that does not
+# know "frost" yet (before 4) goes by the numbers
+FROSTED = {"frost": True, "strength": 100, "blur": 60, "refraction": 0, "edge": 0, "softness": 48, "dispersion": 0, "rim": 0, "shadow": 30, "grain": 50}
+
+
 def clean(own):
     own = own if isinstance(own, dict) else {}
     return {k: int(max(0, min(100, own[k]))) if isinstance(own.get(k), (int, float)) and own[k] == own[k] else v
@@ -56,6 +61,8 @@ def follows(own):
 
 def look(own):
     """The values in force."""
+    if isinstance(own, dict) and own.get("frost"):
+        return dict(own)
     return common()[0] if follows(own) else clean(own)
 
 
@@ -98,7 +105,7 @@ class LiquidGlass:
 
     @property
     def version(self):
-        """What the extension can do: 2 knows gleam, tiles and label; 3 scene."""
+        """What the extension can do: 2 knows gleam, tiles and label; 3 scene; 4 frost."""
         v = self.proxy.get_cached_property("Version") if self.there else None
         return v.get_uint32() if v is not None else 1
 
